@@ -25,7 +25,7 @@ jobs:
     - name: automake
       run: ./autogen
     - name: configure
-      run: ./configure --enable-fs-test --enable-feature-test --enable-extfs --enable-ntfs --enable-fat --enable-exfat --enable-hfsp --enable-apfs --enable-btrfs --enable-minix --enable-f2fs --enable-reiser4 --enable-xfs --enable-xxhash --enable-isal --enable-zfs --enable-openzfs
+      run: ./configure --enable-fs-test --enable-feature-test --enable-extfs --enable-ntfs --enable-fat --enable-exfat --enable-hfsp --enable-apfs --enable-btrfs --enable-minix --enable-f2fs --enable-reiserfs --enable-reiser4 --enable-xfs --enable-xxhash --enable-isal --enable-zfs --enable-openzfs
     - name: make
       run: make
     - name: makeTest
@@ -64,7 +64,7 @@ jobs:
     - name: automake
       run: ./autogen
     - name: configure
-      run: ./configure --enable-fs-test --enable-feature-test --enable-extfs --enable-ntfs --enable-fat --enable-exfat --enable-hfsp --enable-apfs --enable-btrfs --enable-minix --enable-f2fs --enable-reiser4 --enable-xfs --enable-xxhash --enable-isal --enable-static-linking
+      run: ./configure --enable-fs-test --enable-feature-test --enable-extfs --enable-ntfs --enable-fat --enable-exfat --enable-hfsp --enable-apfs --enable-btrfs --enable-minix --enable-f2fs --enable-reiserfs --enable-reiser4 --enable-xfs --enable-xxhash --enable-isal --enable-static-linking
     - name: make
       run: make
     - name: makeTest
@@ -96,7 +96,7 @@ jobs:
     - name: automake
       run: ./autogen
     - name: configure
-      run: ./configure --disable-xxhash --enable-fs-test --enable-feature-test --enable-extfs --enable-ntfs --enable-fat --enable-exfat --enable-hfsp --enable-apfs --enable-btrfs --enable-minix --enable-f2fs --enable-reiser4 --enable-xfs --enable-isal --enable-zfs --enable-openzfs
+      run: ./configure --disable-xxhash --enable-fs-test --enable-feature-test --enable-extfs --enable-ntfs --enable-fat --enable-exfat --enable-hfsp --enable-apfs --enable-btrfs --enable-minix --enable-f2fs --enable-reiserfs --enable-reiser4 --enable-xfs --enable-isal --enable-zfs --enable-openzfs
     - name: make
       run: make
     - name: makeTest
@@ -135,7 +135,7 @@ jobs:
     - name: automake
       run: ./autogen
     - name: configure
-      run: ./configure --disable-xxhash --enable-fs-test --enable-feature-test --enable-extfs --enable-ntfs --enable-fat --enable-exfat --enable-hfsp --enable-apfs --enable-btrfs --enable-minix --enable-f2fs --enable-reiser4 --enable-xfs --enable-isal --enable-static-linking
+      run: ./configure --disable-xxhash --enable-fs-test --enable-feature-test --enable-extfs --enable-ntfs --enable-fat --enable-exfat --enable-hfsp --enable-apfs --enable-btrfs --enable-minix --enable-f2fs --enable-reiserfs --enable-reiser4 --enable-xfs --enable-isal --enable-static-linking
     - name: make
       run: make
     - name: makeTest

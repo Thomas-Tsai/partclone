@@ -37,7 +37,7 @@ RUN ./autogen && \
     --enable-fs-test --enable-feature-test --enable-ncursesw --enable-xxhash \
     --enable-extfs --enable-ntfs --enable-fat --enable-exfat \
     --enable-hfsp --enable-apfs --enable-btrfs --enable-minix --enable-f2fs \
-    --enable-xfs --enable-nilfs2 --enable-fuse --enable-jfs \
+    --enable-reiserfs --enable-reiser4 --enable-xfs --enable-nilfs2 --enable-fuse --enable-jfs \
     --enable-ufs --enable-vmfs --enable-zfs --enable-openzfs && \
     make && \
     make install

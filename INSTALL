@@ -2,11 +2,11 @@
 
 e2fsprogs (official library)
 ntfs3g | ntfsprogs (official library)
-libreiserfs (official library)
 btrfs-tools (build-in)
 hfs plus (build-in)
 fat (build-in)
-reiserfs4progs (patched library, not in debian)
+reiserfs (build-in clean-room parser; system progsreiserfs used if present, see --with-reiserfs-backend)
+reiser4 (build-in clean-room parser; system libreiser4/libaal used if present, see --with-reiser4-backend)
 vmfs-tools (patched library, not in debian)
 ufs (patched library, not in debian)
 jfs (patched library, not in debian)
