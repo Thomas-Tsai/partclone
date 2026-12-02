@@ -1187,7 +1187,7 @@ int main(int argc, char **argv) {
                         assert(buffer != NULL);
 						memset(buffer, 0, blocks_read * block_size);
 						for (r_size = 0; r_size < blocks_read * block_size; r_size += PART_SECTOR_SIZE)
-							rescue_sector(&dfr, r_size, buffer + r_size, &opt);
+							rescue_sector(&dfr, block_id * (unsigned long long)block_size + r_size, buffer + r_size, &opt);
 					} else
 						log_mesg(0, 1, 1, debug, "%s", bad_sectors_warning_msg);
 				} else if (r_size == 0){ // done for ddd
