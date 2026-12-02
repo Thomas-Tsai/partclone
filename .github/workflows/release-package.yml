@@ -76,11 +76,14 @@ jobs:
         if: ${{ !inputs.skip_test_check }}
         env:
           SHA: ${{ steps.resolve.outputs.sha }}
+          RUN_ID: ${{ github.run_id }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          SELF_SUITE=$(gh api "repos/${{ github.repository }}/actions/runs/${RUN_ID}" --jq .check_suite_id)
           gh api "repos/${{ github.repository }}/commits/${SHA}/check-runs?per_page=100" \
-            --jq '.check_runs[] | [.name, .status, (.conclusion // "pending")] | @tsv' > checks.tsv
+            --jq --argjson self "$SELF_SUITE" \
+            '.check_runs[] | select(.check_suite.id != $self) | [.name, .status, (.conclusion // "pending")] | @tsv' > checks.tsv
           if [ ! -s checks.tsv ]; then
             echo "::error::no check runs found on $SHA - tag tests may not have started yet"
             echo "::error::wait for them or re-run with skip_test_check=true"
