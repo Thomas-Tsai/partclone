@@ -976,7 +976,7 @@ int main(int argc, char **argv) {
 		log_mesg(1, 0, 0, debug, "start backup data device-to-device...\n");
 		do {
 			/// scan bitmap
-			unsigned long long blocks_skip, blocks_read;
+			unsigned long long blocks_skip, blocks_read, read_size, write_size;
 			off_t offset;
 
 			/// skip unused blocks
@@ -1007,8 +1007,19 @@ int main(int argc, char **argv) {
 			if (lseek(dfr, offset, SEEK_SET) == (off_t)-1)
 				log_mesg(0, 1, 1, debug, "source seek ERROR:%s\n", strerror(errno));
 
-			r_size = read_all(&dfr, buffer, blocks_read * block_size, &opt);
-			if (r_size != (int)(blocks_read * block_size)) {
+			/* The last block may be only partially present on the
+			 * source device (e.g. the NTFS Boot Record copy after
+			 * the end of the volume); never read past the source
+			 * device boundary and zero-fill the padded remainder. */
+			read_size = blocks_read * block_size;
+			if (fs_info.device_size > (unsigned long long)offset &&
+			    fs_info.device_size < (block_id + blocks_read) * block_size) {
+				read_size = fs_info.device_size - offset;
+				memset(buffer + read_size, 0, (blocks_read * block_size) - read_size);
+			}
+
+			r_size = read_all(&dfr, buffer, read_size, &opt);
+			if (r_size != (int)read_size) {
 				if ((r_size == -1) && (errno == EIO)) {
 					if (opt.rescue) {
 						memset(buffer, 0, blocks_read * block_size);
@@ -1018,15 +1029,31 @@ int main(int argc, char **argv) {
 						log_mesg(0, 1, 1, debug, "%s", bad_sectors_warning_msg);
 				} else
 					log_mesg(0, 1, 1, debug, "source read ERROR %s\n", strerror(errno));
+			} else if (read_size < blocks_read * block_size) {
+				/* Account for the zero-filled padding so the
+				 * r_size/w_size check below compares whole blocks. */
+				r_size = blocks_read * block_size;
 			}
 
+			/* Never write past the source device boundary; the padded
+			 * remainder of the last block has no counterpart on the
+			 * target device. */
+			write_size = blocks_read * block_size;
+			if (fs_info.device_size > (unsigned long long)offset &&
+			    fs_info.device_size < (block_id + blocks_read) * block_size)
+				write_size = fs_info.device_size - offset;
+
 			/// write buffer to target
-			w_size = write_all(&dfw, buffer, blocks_read * block_size, &opt);
-			if (w_size != (int)(blocks_read * block_size)) {
+			w_size = write_all(&dfw, buffer, write_size, &opt);
+			if (w_size != (int)write_size) {
 				if (opt.skip_write_error)
 					log_mesg(0, 0, 1, debug, "skip write block %lli error:%s\n", block_id, strerror(errno));
 				else
 					log_mesg(0, 1, 1, debug, "write block %lli ERROR:%s\n", block_id, strerror(errno));
+			} else if (write_size < blocks_read * block_size) {
+				/* Account for the padding not written past the
+				 * device boundary (see the read side above). */
+				w_size = blocks_read * block_size;
 			}
 
 			/// count copied block
@@ -1131,7 +1158,7 @@ int main(int argc, char **argv) {
 		log_mesg(1, 0, 0, debug, "start backup data device-to-device...\n");
 		do {
 			/// scan bitmap
-			unsigned long long blocks_read;
+			unsigned long long blocks_read, read_size, write_size;
 
 			/// read chunk from source
 			for (blocks_read = 0;
@@ -1142,8 +1169,19 @@ int main(int argc, char **argv) {
 			if (!blocks_read)
 				break;
 
-			r_size = read_all(&dfr, buffer, blocks_read * block_size, &opt);
-			if (r_size != (int)(blocks_read * block_size)) {
+			/* The last block may be only partially present on the
+			 * source device (e.g. the NTFS Boot Record copy after
+			 * the end of the volume); never read past the source
+			 * device boundary and zero-fill the padded remainder. */
+			read_size = blocks_read * block_size;
+			if (fs_info.device_size > block_id * (unsigned long long)block_size &&
+			    fs_info.device_size < (block_id + blocks_read) * block_size) {
+				read_size = fs_info.device_size - block_id * (unsigned long long)block_size;
+				memset(buffer + read_size, 0, (blocks_read * block_size) - read_size);
+			}
+
+			r_size = read_all(&dfr, buffer, read_size, &opt);
+			if (r_size != (int)read_size) {
 				if ((r_size == -1) && (errno == EIO)) {
 					if (opt.rescue) {
                         assert(buffer != NULL);
@@ -1169,7 +1207,19 @@ int main(int argc, char **argv) {
 				    break;
 				} else
 					log_mesg(0, 1, 1, debug, "source read ERROR %s\n", strerror(errno));
+			} else if (read_size < blocks_read * block_size) {
+				/* Account for the zero-filled padding so the
+				 * r_size/w_size check below compares whole blocks. */
+				r_size = blocks_read * block_size;
 			}
+
+			/* Never write past the source device boundary; the padded
+			 * remainder of the last block has no counterpart on the
+			 * target device. */
+			write_size = blocks_read * block_size;
+			if (fs_info.device_size > block_id * (unsigned long long)block_size &&
+			    fs_info.device_size < (block_id + blocks_read) * block_size)
+				write_size = fs_info.device_size - block_id * (unsigned long long)block_size;
 
 			/// write buffer to target
 			if (opt.blockfile == 1){
@@ -1182,13 +1232,17 @@ int main(int argc, char **argv) {
 			 	w_size = write_block_file(target, buffer, blocks_read * block_size, copied*block_size, &opt);
 			    }
 			} else {
-			    w_size = write_all(&dfw, buffer, blocks_read * block_size, &opt);
+			    w_size = write_all(&dfw, buffer, write_size, &opt);
 			}
-			if (w_size != (int)(blocks_read * block_size)) {
+			if (w_size != (int)((opt.blockfile == 1) ? blocks_read * block_size : write_size)) {
 				if (opt.skip_write_error)
 					log_mesg(0, 0, 1, debug, "skip write block %lli error:%s\n", block_id, strerror(errno));
 				else
 					log_mesg(0, 1, 1, debug, "write block %lli ERROR:%s\n", block_id, strerror(errno));
+			} else if ((opt.blockfile == 0) && write_size < blocks_read * block_size) {
+				/* Account for the padding not written past the
+				 * device boundary (see the read side above). */
+				w_size = blocks_read * block_size;
 			}
 
 			/// count copied block

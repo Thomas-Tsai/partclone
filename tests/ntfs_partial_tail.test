@@ -32,6 +32,21 @@ mkntfs -F -Q "$raw" >/dev/null
 sum_src=$(sha256sum "$raw" | cut -d' ' -f1)
 alt_src=$(tail -c 512 "$raw" | sha256sum | cut -d' ' -f1)
 
+raw_dev2dev="$$_floppy_dev2dev.raw"
+rm -f "$raw_dev2dev"
+dd if=/dev/zero of="$raw_dev2dev" bs=$img_size count=1 status=none
+
+echo -e "\ndevice-to-device clone (-b) $raw to $raw_dev2dev"
+"$ptlfs" -q -b -s "$raw" -O "$raw_dev2dev" -L "$logfile"
+
+d2d_src=$(sha256sum "$raw" | cut -d' ' -f1)
+d2d_dst=$(sha256sum "$raw_dev2dev" | cut -d' ' -f1)
+if [ "$d2d_src" != "$d2d_dst" ]; then
+    echo "FAIL: device-to-device clone differs from source"
+    exit 1
+fi
+rm -f "$raw_dev2dev"
+
 echo -e "\nclone $raw to $img"
 "$ptlfs" -q -c -s "$raw" -O "$img" -L "$logfile"
 
