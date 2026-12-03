@@ -80,9 +80,12 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          SELF_SUITE=$(gh api "repos/${{ github.repository }}/actions/runs/${RUN_ID}" --jq .check_suite_id)
+          SELF_SUITES=$(gh api "repos/${{ github.repository }}/actions/runs/${RUN_ID}" --jq .check_suite_id)
+          OLD_SUITES=$(gh api "repos/${{ github.repository }}/actions/runs?head_sha=${SHA}&per_page=100" \
+            --jq '[.workflow_runs[] | select(.path == ".github/workflows/release-package.yml") | .check_suite_id] | join(",")')
+          SUITES="${SELF_SUITES}${OLD_SUITES:+,${OLD_SUITES}}"
           gh api "repos/${{ github.repository }}/commits/${SHA}/check-runs?per_page=100" \
-            --jq ".check_runs[] | select(.check_suite.id != ${SELF_SUITE}) | [.name, .status, (.conclusion // \"pending\")] | @tsv" > checks.tsv
+            --jq ".check_runs[] | select(.check_suite.id as \$id | [${SUITES}] | index(\$id) | not) | [.name, .status, (.conclusion // \"pending\")] | @tsv" > checks.tsv
           if [ ! -s checks.tsv ]; then
             echo "::error::no check runs found on $SHA - tag tests may not have started yet"
             echo "::error::wait for them or re-run with skip_test_check=true"
