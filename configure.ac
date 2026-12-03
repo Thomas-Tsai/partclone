@@ -1,4 +1,4 @@
-AC_INIT([Partclone],[0.3.55],[thomas@clonezilla.org])
+AC_INIT([Partclone],[0.3.56],[thomas@clonezilla.org])
 
 #condition for CPU target
 AC_CANONICAL_TARGET

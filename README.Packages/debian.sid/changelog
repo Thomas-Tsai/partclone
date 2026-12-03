@@ -1,3 +1,13 @@
+partclone (0.3.56-1~gh1) sid; urgency=medium
+
+  * Automated upstream release build 0.3.56.
+  * ci: exclude current run's check suite from tag test gate (ea957b5)
+  * dd: use absolute chunk offset in ddd rescue path (a65b184)
+  * clone: fix source read EOF on partial last block in dd/ddd modes (17f5b57)
+  * Update RELEASING.md: remove ~ rename note and DRBL dependency note (c099a2c)
+
+ -- Thomas Tsai <tlinux.tsai@gmail.com>  Thu, 03 Dec 2026 10:13:39 +0800
+
 partclone (0.3.55-1~gh1) sid; urgency=medium
 
   * Automated upstream release build 0.3.55.

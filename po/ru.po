@@ -9,7 +9,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: Partclone 0.3.3\n"
 "Report-Msgid-Bugs-To: thomas@clonezilla.org\n"
-"POT-Creation-Date: 2026-11-15 12:27+0800\n"
+"POT-Creation-Date: 2026-12-03 10:13+0800\n"
 "PO-Revision-Date: 2023-05-15 18:47+0300\n"
 "Last-Translator: Stanislav Bolshakov <bsv999@mail.ru>\n"
 "Language-Team: Russian\n"
@@ -116,174 +116,174 @@ msgstr "Всего времени: %s Осталось: %s "
 msgid "Ave. Rate: %6.2f%s/%s"
 msgstr "Ср.скорость: %6.2f%s/%s"
 
-#: src/partclone.c:2160
+#: src/partclone.c:2195
 #, c-format
 msgid "Partclone v%s http://partclone.org\n"
 msgstr "Partclone в%s http://partclone.org\n"
 
-#: src/partclone.c:2162
+#: src/partclone.c:2197
 #, c-format
 msgid "Starting to check image (%s)\n"
 msgstr "Началась проверка файла образа (%s)\n"
 
-#: src/partclone.c:2165
+#: src/partclone.c:2200
 #, c-format
 msgid "Starting to clone device (%s) to compressed image (%s)\n"
 msgstr "Началось клонирование устройства (%s) в сжатый файл образа (%s)\n"
 
-#: src/partclone.c:2167
+#: src/partclone.c:2202
 #, c-format
 msgid "Starting to clone device (%s) to image (%s)\n"
 msgstr "Началось клонирование устройства (%s) в файл образа (%s)\n"
 
-#: src/partclone.c:2170
+#: src/partclone.c:2205
 #, c-format
 msgid "Starting to restore image (%s) to block files (%s)\n"
 msgstr "Началось восстановление образа (%s) в блочные файлы (%s)\n"
 
-#: src/partclone.c:2172
+#: src/partclone.c:2207
 #, c-format
 msgid "Starting to restore image (%s) to device (%s)\n"
 msgstr "Началось восстановление образа (%s) на устройство (%s)\n"
 
-#: src/partclone.c:2174
+#: src/partclone.c:2209
 #, c-format
 msgid "Starting to back up device (%s) to device (%s)\n"
 msgstr "Началось копирование устройства (%s) на устройство (%s)\n"
 
-#: src/partclone.c:2176
+#: src/partclone.c:2211
 #, c-format
 msgid "Starting to map device (%s) to domain log (%s)\n"
 msgstr "Началось map устройства (%s) в log домена (%s)\n"
 
-#: src/partclone.c:2179
+#: src/partclone.c:2214
 #, c-format
 msgid "Starting to dd image (%s) to block files (%s)\n"
 msgstr "Началось dd-копирование образа (%s) в блочные файлы (%s)\n"
 
-#: src/partclone.c:2181
+#: src/partclone.c:2216
 #, c-format
 msgid "Starting to clone/restore (%s) to (%s) with dd mode\n"
 msgstr "Началось клонирование/восстановление (%s) на (%s) в режиме dd\n"
 
-#: src/partclone.c:2183
+#: src/partclone.c:2218
 #, c-format
 msgid "Showing info of image (%s)\n"
 msgstr "Показ информации о файле образа (%s)\n"
 
-#: src/partclone.c:2185
+#: src/partclone.c:2220
 msgid "Unknown mode\n"
 msgstr "Неизвестный режим\n"
 
-#: src/partclone.c:2205
+#: src/partclone.c:2240
 #, c-format
 msgid "File system:  %s\n"
 msgstr "Файловая система: %s\n"
 
-#: src/partclone.c:2208
+#: src/partclone.c:2243
 #, c-format
 msgid "Device size:  %s = %llu Blocks\n"
 msgstr "Размер устр-ва:  %s = %llu блоков\n"
 
-#: src/partclone.c:2211
+#: src/partclone.c:2246
 #, c-format
 msgid "Space in use: %s = %llu Blocks\n"
 msgstr "Использовано: %s = %llu блоков\n"
 
-#: src/partclone.c:2214
+#: src/partclone.c:2249
 #, c-format
 msgid "Free Space:   %s = %llu Blocks\n"
 msgstr "Свободно:  %s = %llu блоков\n"
 
-#: src/partclone.c:2216
+#: src/partclone.c:2251
 #, c-format
 msgid "Block size:   %i Byte\n"
 msgstr "Размер блока:    %i Байт\n"
 
-#: src/partclone.c:2217
+#: src/partclone.c:2252
 #, fuzzy, c-format
 msgid "Used Blocks in Super-Block:   %llu Blocks\n"
 msgstr "Использовано Блоков в Супер-Блоке: %llu блоков\n"
 
-#: src/partclone.c:2230
+#: src/partclone.c:2265
 #, c-format
 msgid "image format:    %04d\n"
 msgstr "формат образа:    %04d\n"
 
-#: src/partclone.c:2234 src/partclone.c:2241
+#: src/partclone.c:2269 src/partclone.c:2276
 #, c-format
 msgid "created on a:    %s\n"
 msgstr "создан на:    %s\n"
 
-#: src/partclone.c:2236 src/partclone.c:2244
+#: src/partclone.c:2271 src/partclone.c:2279
 #, c-format
 msgid "with partclone:  %s\n"
 msgstr "с partclone:   %s\n"
 
-#: src/partclone.c:2240
+#: src/partclone.c:2275
 #, fuzzy, c-format
 msgid "%u bits platform"
 msgstr "%d-битная платформа"
 
-#: src/partclone.c:2243
+#: src/partclone.c:2278
 #, c-format
 msgid "v%s"
 msgstr "в%s"
 
-#: src/partclone.c:2247
+#: src/partclone.c:2282
 #, c-format
 msgid "bitmap mode:     %s\n"
 msgstr "режим bitmap:     %s\n"
 
-#: src/partclone.c:2249
+#: src/partclone.c:2284
 #, c-format
 msgid "checksum algo:   %s\n"
 msgstr "алгоритм checksum:  %s\n"
 
-#: src/partclone.c:2253 src/partclone.c:2262
+#: src/partclone.c:2288 src/partclone.c:2297
 #, c-format
 msgid "checksum size:   %s\n"
 msgstr "размер checksum:   %s\n"
 
-#: src/partclone.c:2255 src/partclone.c:2265
+#: src/partclone.c:2290 src/partclone.c:2300
 #, c-format
 msgid "blocks/checksum: %s\n"
 msgstr "блоков/checksum: %s\n"
 
-#: src/partclone.c:2257 src/partclone.c:2267
+#: src/partclone.c:2292 src/partclone.c:2302
 #, c-format
 msgid "reseed checksum: %s\n"
 msgstr "повторная checksum: %s\n"
 
-#: src/partclone.c:2267
+#: src/partclone.c:2302
 msgid "yes"
 msgstr "да"
 
-#: src/partclone.c:2267
+#: src/partclone.c:2302
 msgid "no"
 msgstr "нет"
 
-#: src/partclone.c:2280
+#: src/partclone.c:2315
 #, c-format
 msgid "Partclone successfully checked the image (%s)\n"
 msgstr "Partclone успешно проверил файл образа (%s)\n"
 
-#: src/partclone.c:2282
+#: src/partclone.c:2317
 #, c-format
 msgid "Partclone successfully cloned the device (%s) to the image (%s)\n"
 msgstr "Partclone успешно клонировал устройство (%s) в файл образа (%s)\n"
 
-#: src/partclone.c:2284
+#: src/partclone.c:2319
 #, c-format
 msgid "Partclone successfully restored the image (%s) to the device (%s)\n"
 msgstr "Partclone успешно восстановил образ (%s) на устройство (%s)\n"
 
-#: src/partclone.c:2286
+#: src/partclone.c:2321
 #, c-format
 msgid "Partclone successfully cloned the device (%s) to the device (%s)\n"
 msgstr "Partclone успешно клонировал устройство (%s) на устройство (%s)\n"
 
-#: src/partclone.c:2288
+#: src/partclone.c:2323
 #, c-format
 msgid "Partclone successfully mapped the device (%s) to the domain log (%s)\n"
 msgstr "Partclone успешно mapped устройство (%s) в log домена (%s)\n"

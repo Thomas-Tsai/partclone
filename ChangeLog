@@ -1,3 +1,45 @@
+2026-12-02  Thomas Tsai  <tlinux.tsai@gmail.com>
+
+	ci: exclude current run's check suite from tag test gate
+
+	Merge pull request #330 from Thomas-Tsai/fix-ddd-rescue-offset
+	dd: use absolute chunk offset in ddd rescue path
+
+	dd: use absolute chunk offset in ddd rescue path
+	The ddd (partclone.dd) rescue loop passed the chunk-relative r_size as
+	the file position to rescue_sector, while the clone and dev-to-dev
+	loops pass offset + r_size. For any chunk after the first this re-read
+	sectors from the start of the device instead of the failing chunk.
+
+	Note this branch is currently unreachable: the DD build does not
+	expose -R/--rescue (case 'R' is inside #ifndef DD), so opt.rescue is
+	always 0 in the ddd loop. Fix the latent bug so the path is correct if
+	rescue is ever enabled for partclone.dd.
+
+	clone: fix source read EOF on partial last block in dd/ddd modes
+	The device-to-device (-b) and ddd clone loops read the tail block with
+	its full block size, but the NTFS tail fix (d39589a, #310) counts the
+	Boot Record copy past the end of the volume in totalblock, so the last
+	block may extend beyond the source device. The read then hits EOF,
+	returns a short count with errno unset, and the clone aborts at the
+	final block with "source read ERROR Success".
+
+	Apply the same handling as the partition-to-image loop: clamp the read
+	at the source device boundary and zero-fill the padded remainder, clamp
+	the write so it never runs past the source device end, and account for
+	the padding on both sides of the r_size/w_size consistency check.
+
+	Extend tests/ntfs_partial_tail.test with a -b device-to-device clone of
+	the 64 MiB + 1536 NTFS image and compare sha256 with the source.
+
+	Fixes the device-to-device variant of #321
+
+2026-11-27  Thomas Tsai  <tlinux.tsai@gmail.com>
+
+	Update RELEASING.md: remove ~ rename note and DRBL dependency note
+
+	Bump version to 0.3.55
+
 2026-11-25  Thomas Tsai  <tlinux.tsai@gmail.com>
 
 	bump version to 0.3.55
