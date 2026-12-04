@@ -39,7 +39,7 @@
 #define REISER4_MASTER_MAGIC "ReIsEr4"
 #define REISER4_FORMAT40_MAGIC "ReIsEr40FoRmAt"
 #define REISER4_STATUS_MAGIC "ReiSeR4StATusBl"
-#define REISER4_BMAP_CHECKSUM_SIZE 4	// adler32 at the end of each bitmap block
+#define REISER4_BMAP_CHECKSUM_SIZE 4	// adler32 at the beginning of each bitmap block, followed by the bitmap data
 
 /// reiser4 filesystem status (on-disk values of the status block)
 enum reiser4_fs_status {
@@ -279,15 +279,15 @@ void read_bitmap(char* device, file_system_info fs_info, unsigned long* bitmap, 
 				return;
 			}
 
-			stored_crc = (uint64_t)le32toh(*(uint32_t*)(bmap_data + block_size - REISER4_BMAP_CHECKSUM_SIZE));
-			cacl_crc = adler32(bmap_data, block_size - REISER4_BMAP_CHECKSUM_SIZE);
+			stored_crc = (uint64_t)le32toh(*(uint32_t*)bmap_data);
+			cacl_crc = adler32(bmap_data + REISER4_BMAP_CHECKSUM_SIZE, block_size - REISER4_BMAP_CHECKSUM_SIZE);
 			if (stored_crc != cacl_crc)
 				log_mesg(0, 1, 1, fs_opt.debug, "%s: checksum for the bitmap block %llu is incorrect\n", __FILE__, bmap);
 		}
 
 		block = bit;
 		offset = bit % bits_per_bmap;
-		if(reiser4_bit_test(bmap_data, offset)){
+		if(reiser4_bit_test(bmap_data + REISER4_BMAP_CHECKSUM_SIZE, offset)){
 			bused++;
 			pc_set_bit(block, bitmap, fs_info.totalblock);
 			log_mesg(3, 0, 0, fs_opt.debug, "%s: bitmap is used %llu", __FILE__, block);
