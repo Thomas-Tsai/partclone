@@ -19,7 +19,7 @@ jobs:
     - name: automake
       run: ./autogen
     - name: configure
-      run: ./configure --enable-fs-test --enable-feature-test --enable-extfs --enable-ntfs --enable-fat --enable-exfat --enable-hfsp --enable-apfs --enable-btrfs --enable-minix --enable-f2fs --enable-reiserfs --enable-reiser4 --enable-xfs --enable-nilfs2 --enable-fuse --enable-jfs --enable-ufs --enable-vmfs --enable-zfs --enable-openzfs
+      run: ./configure --enable-fs-test --enable-feature-test --enable-extfs --enable-ntfs --enable-fat --enable-exfat --enable-hfsp --enable-apfs --enable-btrfs --enable-minix --enable-f2fs --enable-reiserfs --enable-reiser4 --enable-xfs --enable-nilfs2 --enable-fuse --enable-jfs --enable-ufs --enable-vmfs --enable-zfs --enable-openzfs --with-reiserfs-backend=builtin --with-reiser4-backend=builtin
     - name: make
       run: make
     - name: makeTest
@@ -131,6 +131,15 @@ jobs:
     - name: jfs Data Test
       if: always()
       run: cd tests && sudo env SOURCEPART="/dev/vdb1" env TARGETPART="/dev/vdb2"  bash -x ./data_clone_restore_test jfs && cd ../ && pwd
+  # reiserfs was removed from the mainline kernel in 6.13; the runner kernel
+  # (6.8, CONFIG_REISERFS_FS=m) can still mount it
+  REISERFSDataIOTest:
+    runs-on: self-hosted
+    needs: build
+    steps:
+    - name: reiserfs Data Test
+      if: always()
+      run: cd tests && sudo env SOURCEPART="/dev/vdb1" env TARGETPART="/dev/vdb2"  bash -x ./data_clone_restore_test reiserfs && cd ../ && pwd
   APFSDataIOTest:
     runs-on: self-hosted
     needs: build
@@ -162,4 +171,16 @@ jobs:
     - name: openzfs Data Test
       if: always()
       run: cd tests && sudo env SOURCEPART="/dev/vdb1" env TARGETPART="/dev/vdb2"  bash -x ./openzfs_data_clone_restore_test && cd ../ && pwd
+  # host kernel cannot mount reiser4: the full clone/restore round-trip runs
+  # in a QEMU VM (linux-5.16.20 + edward6/reiser4). Needs the /data/r4lab
+  # assets (kernel, initramfs, lib-backend reference binary) and reiser4progs
+  # on the runner. VM_RAM=2G matches the validated configuration (with the
+  # 1G default a fill round takes ~11 min and risks the VM timeout).
+  REISER4StressTest:
+    runs-on: self-hosted
+    needs: build
+    steps:
+    - name: reiser4 Stress Test (QEMU)
+      if: always()
+      run: cd tests && sudo env VM_RAM=2G bash -x ./reiser4_stress_clone_restore_test && cd ../ && pwd
 
