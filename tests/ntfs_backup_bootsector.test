@@ -30,6 +30,26 @@ rm -f "$raw" "$img" "$raw_restore"
 dd if=/dev/zero of="$raw" bs=$img_size count=1 status=none
 mkntfs -F -Q "$raw" >/dev/null
 
+fixture_error() {
+    echo "ERROR: invalid NTFS fixture: $*" >&2
+    echo "alternate sector OEM ID: ${alt_hex:6:16}; signature: ${alt_hex:1020:4}" >&2
+    echo "raw image retained for inspection: $raw" >&2
+    exit 99
+}
+
+alt_hex=$(tail -c 512 "$raw" | od -An -v -tx1 | tr -d '[:space:]')
+[ "${#alt_hex}" -eq 1024 ] || fixture_error "could not read the full 512-byte alternate boot sector"
+case $alt_hex in
+    *[!0]*) ;;
+    *) fixture_error "alternate boot sector is all zero" ;;
+esac
+case $alt_hex in
+    *[!f]*) ;;
+    *) fixture_error "alternate boot sector is all 0xff" ;;
+esac
+[ "${alt_hex:6:16}" = "4e54465320202020" ] || fixture_error "alternate sector has no NTFS OEM ID"
+[ "${alt_hex:1020:4}" = "55aa" ] || fixture_error "alternate sector has no 55 AA boot signature"
+
 sum_src=$(sha256sum "$raw" | cut -d' ' -f1)
 alt_src=$(tail -c 512 "$raw" | sha256sum | cut -d' ' -f1)
 
@@ -38,6 +58,10 @@ echo -e "\nclone $raw to $img"
 
 echo -e "restore $img to $raw_restore"
 dd if=/dev/zero of="$raw_restore" bs=$img_size count=1 status=none
+# Poison only the alternate sector. Unused blocks must remain zero-filled so
+# that a correct restore still matches the whole-image source hash.
+head -c 512 /dev/zero | tr '\000' '\377' |
+    dd of="$raw_restore" bs=512 seek=$((img_size / 512 - 1)) count=1 conv=notrunc status=none
 "$ptlrestore" -q -s "$img" -O "$raw_restore" -C -F -L "$logfile"
 
 sum_dst=$(sha256sum "$raw_restore" | cut -d' ' -f1)
