@@ -1,0 +1,103 @@
+#!/bin/bash
+set -e
+
+srcdir=${srcdir:-$(dirname "$0")}
+. "$srcdir"/_common
+
+[ -n "$(command -v mkfs.vfat)" ] || { echo "mkfs.vfat not found, skip"; exit 77; }
+[ -n "$(command -v ${CC:-cc})" ] || { echo "C compiler not found, skip"; exit 77; }
+[ -n "$(command -v ldd)" ] || { echo "ldd not found, skip"; exit 77; }
+[ -x ../src/partclone.fat ] || { echo "../src/partclone.fat not found, skip"; exit 77; }
+
+le="$(echo -n I | hexdump -o | awk '{ print substr($2, 6, 1); exit}')"
+[[ "${le}" != "0" ]] || exit 77
+
+ptlfs=$(_ptlname fat)
+ldd "$ptlfs" >/dev/null 2>&1 || { echo "static partclone.fat, skip"; exit 77; }
+cc=${CC:-cc}
+testdir=$(mktemp -d "${TMPDIR:-/tmp}/partclone-fat-source.XXXXXX")
+trap 'rm -rf "$testdir"' EXIT
+
+"$cc" -shared -fPIC -Wall -Wextra -o "$testdir/fat_source_change.so" \
+	"$srcdir/fat_source_change.c" -ldl
+
+preload="$testdir/fat_source_change.so${LD_PRELOAD:+ $LD_PRELOAD}"
+libasan=$("$cc" -print-file-name=libasan.so)
+if [ -f "$libasan" ] && ldd "$ptlfs" 2>/dev/null | grep -q libasan; then
+	preload="$libasan $preload"
+fi
+
+make_fat() {
+	truncate -s "$2" "$1"
+	mkfs.vfat -F 16 -s 1 "$1" >/dev/null
+}
+
+run_case() {
+	local name=$1
+	local change=$2
+	local force=$3
+	local source="$testdir/$name.raw"
+	local replacement="$testdir/$name-replacement.raw"
+	local image="$testdir/$name.img"
+	local log="$testdir/$name.log"
+	local output="$testdir/$name.output"
+	local args=(-q -c -s "$source" -O "$image" -L "$log")
+	local status
+
+	make_fat "$source" 8M
+	if [ "$change" = grow ]; then
+		make_fat "$replacement" 16M
+	else
+		cp "$source" "$replacement"
+		case "$change" in
+		sector_size)
+			printf '\000\004' | dd of="$replacement" bs=1 seek=11 conv=notrunc status=none
+			;;
+		cluster_size)
+			printf '\002' | dd of="$replacement" bs=1 seek=13 conv=notrunc status=none
+			;;
+		esac
+	fi
+	if [ "$force" = force ]; then
+		args+=(-F)
+	fi
+
+	set +e
+	PARTCLONE_TEST_SOURCE="$source" \
+	PARTCLONE_TEST_REPLACEMENT="$replacement" \
+	ASAN_OPTIONS="abort_on_error=1:detect_leaks=0${ASAN_OPTIONS:+:$ASAN_OPTIONS}" \
+	LD_PRELOAD="$preload" \
+	"$ptlfs" "${args[@]}" >"$output" 2>&1
+	status=$?
+	set -e
+
+	cat "$output"
+	if [ "$status" -eq 0 ]; then
+		echo "FAIL: $name unexpectedly succeeded"
+		return 1
+	fi
+	if [ -e "$replacement" ]; then
+		echo "FAIL: $name did not replace the source on the third open"
+		return 1
+	fi
+	if grep -q 'AddressSanitizer' "$output"; then
+		echo "FAIL: $name triggered AddressSanitizer"
+		return 1
+	fi
+	if grep -q 'Cloned successfully' "$output" "$log"; then
+		echo "FAIL: $name reported a successful clone"
+		return 1
+	fi
+	if ! grep -q 'FAT boot sector changed between superblock and bitmap reads' "$output" "$log"; then
+		echo "FAIL: $name did not report the boot-sector change"
+		return 1
+	fi
+	rm -f "$source" "$image" "$log" "$output"
+}
+
+run_case grow grow no-force
+run_case grow_force grow force
+run_case sector_size sector_size force
+run_case cluster_size cluster_size force
+
+echo "FAT source replacement test ok"

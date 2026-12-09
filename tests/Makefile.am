@@ -25,7 +25,7 @@ TESTS += openzfs.test
 endif
 
 if ENABLE_FAT
-TESTS += fat.test
+TESTS += fat.test fat_source_change.test
 endif
 
 if ENABLE_REISERFS
@@ -99,5 +99,6 @@ TESTS += domain.test
 TESTS += checksum.test
 endif
 
+EXTRA_DIST = fat_source_change.c
 CLEANFILES = floppy*
 MAINTAINERCLEANFILES = Makefile.in

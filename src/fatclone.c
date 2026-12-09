@@ -430,8 +430,15 @@ void read_bitmap(char* device, file_system_info fs_info, unsigned long* bitmap, 
     unsigned long long FatReservedBytes = 0;
     int start = 0;
     int bit_size = 1;
+    FatBootSector first_fat_sb = fat_sb;
 
     fs_open(device);
+
+    if (memcmp(&first_fat_sb, &fat_sb, sizeof(fat_sb)) != 0) {
+        log_mesg(0, 1, 1, fs_opt.debug, "%s: FAT boot sector changed between superblock and bitmap reads\n", __func__);
+        fs_close();
+        exit(1);
+    }
 
     total_sector = get_total_sector();
     cluster_count = get_cluster_count();
@@ -450,7 +457,7 @@ void read_bitmap(char* device, file_system_info fs_info, unsigned long* bitmap, 
     progress_init(&prog, start, cluster_count, fs_info.totalblock, BITMAP, bit_size);
 
     /// init bitmap
-    pc_init_bitmap(bitmap, 0xFF, total_sector);
+    pc_init_bitmap(bitmap, 0xFF, fs_info.totalblock);
 
     /// A) B) C)
     block = mark_reserved_sectors(bitmap, block);
