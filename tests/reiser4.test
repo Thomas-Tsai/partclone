@@ -1,2 +1,6 @@
 #!/bin/bash
+if ! command -v mkfs.reiser4 >/dev/null 2>&1; then
+    echo "mkfs.reiser4 not found (install reiser4progs); skipping."
+    exit 77
+fi
 "$(dirname "$0")"/mini_clone_restore_test reiser4

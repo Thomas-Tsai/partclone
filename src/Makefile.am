@@ -77,16 +77,26 @@ endif
 
 if ENABLE_REISERFS
 sbin_PROGRAMS += partclone.reiserfs
-partclone_reiserfs_SOURCES=$(main_files) reiserfsclone.c reiserfsclone.h
 partclone_reiserfs_CFLAGS=-DREISERFS
+if REISERFS_BACKEND_LIB
+partclone_reiserfs_SOURCES=$(main_files) reiserfsclone_lib.c reiserfsclone.h
 partclone_reiserfs_LDADD=torrent_helper.o -lreiserfs -ldal $(PCL_XXHASH_LIBS) $(CRYPTO_DEPS) ${LDADD_static}
+else
+partclone_reiserfs_SOURCES=$(main_files) reiserfsclone_builtin.c reiserfsclone.h
+partclone_reiserfs_LDADD=torrent_helper.o $(PCL_XXHASH_LIBS) $(CRYPTO_DEPS) ${LDADD_static}
+endif
 endif
 
 if ENABLE_REISER4
 sbin_PROGRAMS += partclone.reiser4
-partclone_reiser4_SOURCES=$(main_files) reiser4clone.c reiser4clone.h
 partclone_reiser4_CFLAGS=-DREISER4
+if REISER4_BACKEND_LIB
+partclone_reiser4_SOURCES=$(main_files) reiser4clone_lib.c reiser4clone.h
 partclone_reiser4_LDADD=torrent_helper.o -lreiser4 -laal $(PCL_XXHASH_LIBS) $(CRYPTO_DEPS) ${LDADD_static}
+else
+partclone_reiser4_SOURCES=$(main_files) reiser4clone_builtin.c reiser4clone.h
+partclone_reiser4_LDADD=torrent_helper.o $(PCL_XXHASH_LIBS) $(CRYPTO_DEPS) ${LDADD_static}
+endif
 endif
 
 if ENABLE_HFSP

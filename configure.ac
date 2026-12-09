@@ -193,24 +193,48 @@ AC_ARG_ENABLE([reiserfs],
         [--enable-reiserfs],
         [enable REISERFS 3.6/3.6 file system])
 )
-AM_CONDITIONAL(ENABLE_REISERFS, test "$enable_reiserfs" = yes)
-
+AC_ARG_WITH([reiserfs-backend],
+    AS_HELP_STRING(
+        [--with-reiserfs-backend=auto|lib|builtin],
+        [reiserfs backend: lib = system progsreiserfs, builtin = built-in clean-room parser (default: auto)]),
+    [reiserfs_backend=$withval],
+    [reiserfs_backend=auto]
+)
+AS_IF([test "x$reiserfs_backend" != "xauto" && test "x$reiserfs_backend" != "xlib" && test "x$reiserfs_backend" != "xbuiltin"],
+    [AC_MSG_ERROR([invalid --with-reiserfs-backend value: $reiserfs_backend (use auto, lib or builtin)])]
+)
 if test "$enable_reiserfs" = "yes"; then
 
 dnl Check for REISERFS
+dnl When the system progsreiserfs (libreiserfs/libdal) is available it is used
+dnl (same behavior as older partclone releases); otherwise the built-in
+dnl clean-room parser is used, so reiserfs support always builds.
+if test "$reiserfs_backend" != "builtin"; then
 AS_MESSAGE([checking  for Reiserfs Library and Header files ... ...])
-AC_CHECK_HEADERS([reiserfs/reiserfs.h], ,
-    AC_MSG_ERROR([*** reiserfs header files (reiserfs/reiserfs.h) not found])
-)
-AC_CHECK_LIB([dal], [file_dal_open], [:],
-    AC_MSG_ERROR([*** Reiserfs depend library (libdal) not found]))
-AC_CHECK_LIB([reiserfs], [reiserfs_fs_open], [:],
-    AC_MSG_ERROR([*** Reiserfs library (libreiserfs) not found]))
-AC_MSG_CHECKING(version of libreiserfs)
+have_reiserfs_lib="no"
+AC_CHECK_HEADERS([reiserfs/reiserfs.h],
+  [AC_CHECK_LIB([dal], [file_dal_open],
+    [AC_CHECK_LIB([reiserfs], [reiserfs_fs_open],
+      [have_reiserfs_lib="yes"], [], [-ldal])])])
+if test "$reiserfs_backend" = "lib" && test "$have_reiserfs_lib" != "yes"; then
+    AC_MSG_ERROR([reiserfs backend "lib" requested but progsreiserfs (libreiserfs/libdal) was not found])
+fi
+if test "$have_reiserfs_lib" = "yes"; then
+    reiserfs_backend="lib"
+else
+    reiserfs_backend="builtin"
+fi
+fi
 supported_fs=$supported_fs" reiserfs"
-reiserfs_version="unknown, suggest 0.3.0.5"
+if test "$reiserfs_backend" = "lib"; then
+reiserfs_version="unknown, suggest 0.3.0.5 (system progsreiserfs)"
+else
+reiserfs_version="build-in (clean-room)"
+fi
 
 fi
+AM_CONDITIONAL(ENABLE_REISERFS, test "$enable_reiserfs" = yes)
+AM_CONDITIONAL(REISERFS_BACKEND_LIB, test "$reiserfs_backend" = lib)
 #end of check reiserfs
 
 ##reiser4##
@@ -219,25 +243,48 @@ AC_ARG_ENABLE([reiser4],
         [--enable-reiser4],
         [enable Reiser4 file system])
 )
+AC_ARG_WITH([reiser4-backend],
+    AS_HELP_STRING(
+        [--with-reiser4-backend=auto|lib|builtin],
+        [reiser4 backend: lib = system libreiser4/libaal, builtin = built-in clean-room parser (default: auto)]),
+    [reiser4_backend=$withval],
+    [reiser4_backend=auto]
+)
+AS_IF([test "x$reiser4_backend" != "xauto" && test "x$reiser4_backend" != "xlib" && test "x$reiser4_backend" != "xbuiltin"],
+    [AC_MSG_ERROR([invalid --with-reiser4-backend value: $reiser4_backend (use auto, lib or builtin)])]
+)
 if test "$enable_reiser4" = "yes"; then
 
 dnl Check for REISER4
-dnl Check uuid library which depended by REISER4
+dnl When the system libreiser4/libaal is available it is used (same behavior
+dnl as older partclone releases); otherwise the built-in clean-room parser is
+dnl used, so reiser4 support always builds.
+if test "$reiser4_backend" != "builtin"; then
 AS_MESSAGE([checking  for Reiser4 Library and Header files ... ...])
-AC_CHECK_HEADERS([reiser4/libreiser4.h], [],
-  [AC_MSG_WARN([*** reiser4 header files (reiser4/libreiser4.h) not found, disabling reiser4 support])
-   enable_reiser4="no"]
-)
-if test "$enable_reiser4" = "yes"; then
-AC_CHECK_LIB([aal], [aal_device_open], [:],
-    [AC_MSG_WARN([*** Reiser4 depend library (libaal) not found, disabling reiser4 support])
-     enable_reiser4="no"])
+have_reiser4_lib="no"
+AC_CHECK_HEADERS([reiser4/libreiser4.h],
+  [AC_CHECK_LIB([aal], [aal_device_open],
+    [AC_CHECK_LIB([reiser4], [libreiser4_init],
+      [have_reiser4_lib="yes"], [], [-laal])])])
+if test "$reiser4_backend" = "lib" && test "$have_reiser4_lib" != "yes"; then
+    AC_MSG_ERROR([reiser4 backend "lib" requested but libreiser4/libaal was not found])
+fi
+if test "$have_reiser4_lib" = "yes"; then
+    reiser4_backend="lib"
+else
+    reiser4_backend="builtin"
+fi
 fi
 fi
 AM_CONDITIONAL(ENABLE_REISER4, test "$enable_reiser4" = yes)
+AM_CONDITIONAL(REISER4_BACKEND_LIB, test "$reiser4_backend" = lib)
 if test "$enable_reiser4" = "yes"; then
 supported_fs=$supported_fs" reiser4"
-reiser4_version="unknown, suggest 1.0.6"
+if test "$reiser4_backend" = "lib"; then
+reiser4_version="unknown, suggest 1.0.6 (system libreiser4)"
+else
+reiser4_version="build-in (clean-room)"
+fi
 fi
 #end of check reiser4
 

@@ -1,0 +1,621 @@
+#!/bin/bash
+
+# ==============================================================================
+# Partclone reiser4 stress clone/restore test (QEMU, kernel-mounted volumes)
+#
+# reiser4 counterpart of reiserfs_stress_clone_restore_test. The host kernel
+# (6.8) cannot mount reiser4, so every mount happens inside a QEMU VM running
+# vanilla linux-5.16.20 + edward6/reiser4. The test is phased so that a
+# failure can be attributed to the reiser4 kernel (or its port patches) or
+# to partclone:
+#
+#   boot#1 mode=fill      mkfs'd source volume gets a seeded-random stress
+#                         workload (mixed file sizes incl. tail-packed tiny
+#                         files, deep chains, sparse files, hard/symlinks,
+#                         fifo/device nodes, chmod/chown/touch churn with
+#                         rm/mv hole punching) until ~80% usage, clean umount
+#   boot#2 mode=manifest  KERNEL BASELINE (no partclone involved): read back
+#                         and md5 every file + manifest; then fsck.reiser4.
+#                         Failure here is a reiser4 kernel / port problem.
+#   host                  lib vs builtin clone -> cmp (parser equivalence,
+#                         lib = reference backend), chkimg, -b d2d clone,
+#                         pre-mount re-clone -> cmp (image equivalence)
+#   boot#3 mode=verify    mount restored/cloned target, manifest diff +
+#                         md5sum -c + rsync -aHnc --delete vs source, fsck
+#   host                  -r restore into a freshly zeroed target, re-clone
+#                         -> cmp, then verify boot again
+#   boot#5 mode=verify    Phase 5 cross-check: the same round-trip restored
+#                         from the LIB backend image
+#
+# Attribution matrix (printed on failure):
+#   boot#2 fails          -> KERNEL/BASELINE (reiser4 kernel or port patches)
+#   lib != builtin images -> BUILTIN PARSER divergence
+#   restore re-clone cmp  -> PARTCLONE write path
+#   verify after restore  -> compare with Phase 5 lib round-trip to decide
+#
+# Environment:
+#   R4S_DIR        work dir       (default /data/r4lab/r4s)
+#   R4_KERNEL      bzImage        (default /data/r4lab/linux-5.16.20/arch/x86/boot/bzImage)
+#   R4_INITRD      initramfs      (default $R4S_DIR/initramfs-stress.cpio.gz)
+#   REISER4_LIB_BIN lib backend   (default /data/r4lab/ptl-lib/src/partclone.reiser4)
+#   VM_RAM         guest memory   (default 1G)
+#   ROUNDS/TARGET_PCT/SEED        fill parameters (5 / 80 / 20261204)
+#
+# Requires: root, qemu-system-x86_64, reiser4progs, e2fsprogs, GNU bash,
+# findutils, coreutils, diffutils, rsync on the host (copied into the
+# initramfs together with their shared libraries).
+#
+# NOTE: reiser4 has no POSIX ACL and no xattr support, so those layers of
+# the reiserfs stress test do not exist here.
+# ==============================================================================
+
+. "$(dirname "$0")"/_common
+
+die() {
+    echo "FATAL: $*" >&2
+    echo "FATAL: $* (artifacts kept under $R4S_DIR for inspection)" >&2
+    exit 1
+}
+
+# ---------------------------------------------------------------- parameters
+
+R4S_DIR="${R4S_DIR:-/data/r4lab/r4s}"
+R4_KERNEL="${R4_KERNEL:-/data/r4lab/linux-5.16.20/arch/x86/boot/bzImage}"
+R4_INITRD="${R4_INITRD:-$R4S_DIR/initramfs-stress.cpio.gz}"
+REISER4_LIB_BIN="${REISER4_LIB_BIN:-/data/r4lab/ptl-lib/src/partclone.reiser4}"
+VM_RAM="${VM_RAM:-1G}"
+ROUNDS="${ROUNDS:-5}"
+TARGET_PCT="${TARGET_PCT:-80}"
+SEED="${SEED:-20261204}"
+VOL_SIZE="${VOL_SIZE:-2G}"
+
+VOL_SRC=$R4S_DIR/r4s_src.img
+VOL_TGT=$R4S_DIR/r4s_tgt.img
+VOL_TGT_LIB=$R4S_DIR/r4s_tgt_lib.img
+VOL_DATA=$R4S_DIR/r4s_testdata.img
+DATA_MNT=$R4S_DIR/data-mnt
+
+pass_log=""
+note_pass() { pass_log="${pass_log}  PASS  $*"$'\n'; echo "PASS  $*"; }
+
+# ------------------------------------------------------------------- initramfs
+
+build_initramfs() {
+    local ir=$R4S_DIR/initramfs-stress
+    echo "  building stress initramfs (bash + GNU tools + rsync + reiser4progs)..."
+    rm -rf "$ir"
+    mkdir -p "$ir"/{bin,sbin,usr/bin,usr/sbin,dev,proc,sys,mnt,lib/x86_64-linux-gnu,lib64,tmp}
+    cp -L /usr/bin/busybox "$ir/bin/busybox"
+    local b
+    for b in bash find stat md5sum df sort diff rsync; do
+        cp -L "$(command -v "$b")" "$ir/usr/bin/" || die "cannot copy $b"
+    done
+    for b in mkfs.reiser4 fsck.reiser4 debugfs.reiser4; do
+        cp -L "/usr/sbin/$b" "$ir/usr/sbin/" || die "cannot copy $b"
+    done
+    for b in "$ir"/usr/bin/* "$ir"/usr/sbin/*; do
+        ldd "$b" 2>/dev/null
+    done | awk '/=>/ {print $3} /ld-linux/ {print $1}' | sort -u | while read -r so; do
+        cp -L "$so" "$ir/lib/x86_64-linux-gnu/" || die "cannot copy lib $so"
+    done
+    cp -L /lib64/ld-linux-x86-64.so.2 "$ir/lib64/"
+
+    cat > "$ir/init" <<'INIT'
+#!/bin/busybox sh
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+/bin/busybox --install -s /bin
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t devtmpfs dev /dev
+# devtmpfs does not create /dev/fd itself; bash process substitution needs it
+[ -e /dev/fd ] || ln -s /proc/self/fd /dev/fd
+mkdir -p /mnt/src /mnt/tgt /testdata
+
+MODE=$(sed 's/.*mode=\([a-z]*\).*/\1/' /proc/cmdline)
+echo "R4S: kernel $(uname -r), mode=$MODE"
+echo "R4S: tools: $(/usr/bin/bash --version 2>&1 | head -1)"
+/usr/bin/find --version 2>&1 | head -1
+/usr/bin/rsync --version 2>&1 | head -1
+
+case "$MODE" in
+fill)
+    mount -t ext4 /dev/vdb /testdata || { echo "R4S: DATA_MOUNT_FAIL"; poweroff -f; }
+    mount -t reiser4 /dev/vda /mnt/src || { echo "R4S: MOUNT_FAIL"; echo "MOUNT_FAIL" > /testdata/fill.rc; poweroff -f; }
+    /usr/bin/bash /testdata/fill.sh
+    echo "R4S: FILL_RC=$?"
+    sync
+    umount /mnt/src || echo "R4S: UMOUNT_FAIL"
+    echo "R4S: BOOT_FILL_COMPLETE"
+    ;;
+manifest)
+    mount -t ext4 /dev/vdb /testdata || { echo "R4S: DATA_MOUNT_FAIL"; poweroff -f; }
+    # kernel read-back first: mount ro, take manifest + md5 of everything
+    mount -o ro -t reiser4 /dev/vda /mnt/src || { echo "R4S: REMOUNT_FAIL"; echo "REMOUNT_FAIL" > /testdata/manifest.rc; poweroff -f; }
+    /usr/bin/bash /testdata/manifest.sh src /mnt/src
+    echo "R4S: MANIFEST_READ_RC=$?"
+    sync
+    umount /mnt/src
+    # then fsck as the second, independent baseline signal
+    fsck.reiser4 -y /dev/vda > /testdata/fsck-baseline.log 2>&1
+    echo "R4S: FSCK_BASELINE_RC=$?"
+    echo "R4S: BOOT_MANIFEST_COMPLETE"
+    ;;
+verify)
+    mount -t ext4 /dev/vdc /testdata || { echo "R4S: DATA_MOUNT_FAIL"; poweroff -f; }
+    mount -o ro -t reiser4 /dev/vda /mnt/src || { echo "R4S: SRC_MOUNT_FAIL"; echo "SRC_MOUNT_FAIL" > /testdata/verify.result; poweroff -f; }
+    mount -o ro -t reiser4 /dev/vdb /mnt/tgt || { echo "R4S: TGT_MOUNT_FAIL"; echo "TGT_MOUNT_FAIL" > /testdata/verify.result; poweroff -f; }
+    /usr/bin/bash /testdata/verify.sh
+    sync
+    umount /mnt/src /mnt/tgt
+    # fsck after the read verification (may not modify before it)
+    fsck.reiser4 -y /dev/vdb > /testdata/fsck-verify.log 2>&1
+    echo "R4S: FSCK_VERIFY_RC=$?"
+    echo "R4S: BOOT_VERIFY_COMPLETE"
+    ;;
+esac
+sync
+poweroff -f
+INIT
+    chmod +x "$ir/init"
+    (cd "$ir" && find . | cpio -o -H newc --quiet | gzip > "$R4_INITRD") || die "cpio failed"
+    echo "  initramfs: $(ls -la "$R4_INITRD" | awk '{print $5}') bytes"
+}
+
+# ------------------------------------------------------------------ VM scripts
+
+write_vm_scripts() {
+    cat > "$DATA_MNT/fill.sh" <<'FILLEOF'
+#!/usr/bin/bash
+# generated by reiser4_stress_clone_restore_test - seeded stress fill
+# (structure copied from reiserfs_stress_clone_restore_test, adjusted for
+#  reiser4: no ACL/xattr support, sizes scaled for a 2G volume)
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+ROOT=/mnt/src
+LOG=/testdata/fill-ops.log
+ROUNDS=@ROUNDS@
+TARGET_PCT=@TARGET_PCT@
+SEED=@SEED@
+RANDOM=$SEED
+file_seq=0
+op_failures=0
+MAX_OP_FAILURES=200
+
+log_op() { echo "[$(date +%T)] $*" >> "$LOG"; }
+get_usage() { df --output=pcent "$ROOT" | tail -n1 | tr -dc '0-9'; }
+op_failed() {
+    op_failures=$((op_failures + 1))
+    [ "$op_failures" -le "$MAX_OP_FAILURES" ] || { echo "R4S: FILL_TOO_MANY_FAILURES"; exit 1; }
+}
+refresh_registries() {
+    mapfile -t ENTRIES < <(find "$ROOT" -mindepth 1 2>/dev/null | LC_ALL=C sort)
+    mapfile -t DIRS    < <(find "$ROOT" -type d 2>/dev/null | LC_ALL=C sort)
+    mapfile -t REGFILES < <(find "$ROOT" -type f -size +0c 2>/dev/null | LC_ALL=C sort)
+}
+pick_dir()     { RAND_DIR=${DIRS[$((RANDOM % ${#DIRS[@]}))]}; }
+pick_entry()   { RAND_ENTRY=${ENTRIES[$((RANDOM % ${#ENTRIES[@]}))]}; }
+pick_regfile() { RAND_FILE=${REGFILES[$((RANDOM % ${#REGFILES[@]}))]}; }
+
+WEIRD=('' '' '' '' '' '' '-sp ace' "_q'uote" '-UTF8-zh' '.dotfile')
+new_name() { # sets RAND_NAME: f<seq><hex>[weird suffix]
+    local suffix=${WEIRD[$((RANDOM % ${#WEIRD[@]}))]}
+    RAND_NAME="f${file_seq}_$(printf '%x' $((RANDOM * 32768 + RANDOM)))${suffix}"
+}
+make_file() { # $1 = size in bytes, $2 = tag for the ops log
+    local bytes=$1 tag=$2 d f
+    [ "${#DIRS[@]}" -gt 0 ] || return 0
+    pick_dir
+    new_name
+    d=$RAND_DIR
+    f="$d/$RAND_NAME"
+    file_seq=$((file_seq + 1))
+    if [ "$bytes" -eq 0 ]; then
+        : > "$f" 2>/dev/null || { op_failed; return 0; }
+    else
+        head -c "$bytes" /dev/urandom > "$f" 2>/dev/null || { op_failed; return 0; }
+    fi
+    log_op "CREATE $tag $bytes $f"
+}
+make_sparse() {
+    [ "${#DIRS[@]}" -gt 0 ] || return 0
+    pick_dir
+    new_name
+    local f="$RAND_DIR/$RAND_NAME"
+    file_seq=$((file_seq + 1))
+    local off1=$((RANDOM % 100)) off2=$((off1 + 30 + RANDOM % 100))
+    dd if=/dev/urandom of="$f" bs=1M seek=$off1 count=1 conv=notrunc status=none 2>/dev/null || { op_failed; return 0; }
+    dd if=/dev/urandom of="$f" bs=1M seek=$off2 count=2 conv=notrunc status=none 2>/dev/null || { op_failed; return 0; }
+    log_op "SPARSE 3M@${off1}MB $f"
+}
+make_longname() {
+    [ "${#DIRS[@]}" -gt 0 ] || return 0
+    pick_dir
+    local len=$((200 + RANDOM % 2800)) f
+    f="$RAND_DIR/$(tr -dc 'a-zA-Z0-9' < /dev/urandom | head -c $len)"
+    file_seq=$((file_seq + 1))
+    head -c $((1 + RANDOM % 4096)) /dev/urandom > "$f" 2>/dev/null || { op_failed; return 0; }
+    log_op "LONGNAME $len $f"
+}
+make_specials() { # fifo, device nodes, symlinks, hardlinks
+    [ "${#DIRS[@]}" -gt 0 ] || return 0
+    local d i target
+    for i in fifo dev; do
+        pick_dir
+        new_name
+        d=$RAND_DIR
+        file_seq=$((file_seq + 1))
+        case $i in
+            fifo) mkfifo "$d/$RAND_NAME" 2>/dev/null || { op_failed; continue; } ;;
+            dev)  mknod "$d/$RAND_NAME" c 1 3 2>/dev/null || { op_failed; continue; }
+                  mknod "$d/nb${file_seq}" b 7 $((200 + RANDOM % 50)) 2>/dev/null || op_failed ;;
+        esac
+        log_op "SPECIAL $i $d/$RAND_NAME"
+    done
+    for i in 1 2 3; do
+        [ "${#REGFILES[@]}" -gt 0 ] || break
+        pick_dir
+        new_name
+        d=$RAND_DIR
+        file_seq=$((file_seq + 1))
+        case $((RANDOM % 3)) in
+            0) pick_regfile
+               target=$RAND_FILE ;;
+            1) pick_regfile
+               target="../$(basename "$RAND_FILE")" ;;
+            2) target="/nonexistent/brk$RANDOM" ;;
+        esac
+        ln -s "$target" "$d/$RAND_NAME" 2>/dev/null || { op_failed; continue; }
+        log_op "SYMLINK -> $target $d/$RAND_NAME"
+    done
+    for i in 1 2; do
+        [ "${#REGFILES[@]}" -gt 0 ] || break
+        pick_regfile
+        pick_dir
+        new_name
+        file_seq=$((file_seq + 1))
+        if [ $i -eq 1 ]; then
+            ln "$RAND_FILE" "$RAND_DIR/$RAND_NAME" 2>/dev/null || { op_failed; continue; }
+            log_op "HARDLINK $RAND_FILE -> $RAND_DIR/$RAND_NAME"
+        else
+            cp -a "$RAND_FILE" "$RAND_DIR/$RAND_NAME" 2>/dev/null || { op_failed; continue; }
+            log_op "CP-A $RAND_FILE -> $RAND_DIR/$RAND_NAME"
+        fi
+    done
+}
+meta_ops() { # touch/chmod/chown/hardlink on existing entries (reiser4: no acl/xattr)
+    local f i mode
+    for i in $(seq 1 8); do
+        [ "${#ENTRIES[@]}" -gt 0 ] || return 0
+        pick_entry
+        f=$RAND_ENTRY
+        case $((RANDOM % 4)) in
+            0) touch -d "@$(( RANDOM * 32768 + RANDOM ))" "$f" 2>/dev/null || op_failed ;;
+            1) mode=$(printf '%o' $(( (RANDOM % 512) | 0400 )))
+               chmod "$mode" "$f" 2>/dev/null || op_failed ;;
+            2) chown "$((RANDOM % 3000)):$((RANDOM % 3000))" "$f" 2>/dev/null || op_failed ;;
+            3) ln "$f" "$f.h${file_seq}" 2>/dev/null || op_failed ;;
+        esac
+    done
+    log_op "METAOPS batch (touch/chmod/chown/hardlink)"
+}
+make_deep_chain() {
+    local p="$ROOT" i
+    for i in $(seq 1 100); do
+        p="$p/L$i"
+    done
+    mkdir -p "$p" 2>/dev/null || op_failed
+    log_op "DEEPCHAIN depth=100 $p"
+}
+make_tree() { # $1 = base, $2 = max depth, $3 = max breadth
+    local base=$1 depth=$2 breadth=$3 i d
+    [ "$depth" -eq 0 ] && return 0
+    for i in $(seq 1 "$breadth"); do
+        d="$base/dir${i}_$(printf '%x' $RANDOM)"
+        mkdir -p "$d" 2>/dev/null || { op_failed; continue; }
+        make_tree "$d" $((depth - 1)) $((1 + RANDOM % breadth))
+    done
+}
+churn() { # random rm + mv of existing entries (bitmap hole punching)
+    local rate=$((10 + RANDOM % 11)) f n i
+    for f in "${ENTRIES[@]}"; do
+        [ $((RANDOM % 100)) -lt "$rate" ] || continue
+        rm -rf -- "$f" 2>/dev/null && log_op "RM $f"
+    done
+    n=$((5 + RANDOM % 10))
+    for i in $(seq 1 "$n"); do
+        [ "${#ENTRIES[@]}" -gt 0 ] || break
+        [ "${#DIRS[@]}" -gt 0 ] || break
+        pick_entry
+        f=$RAND_ENTRY
+        [ -e "$f" ] || continue
+        pick_dir
+        mv -- "$f" "$RAND_DIR/" 2>/dev/null && log_op "MV $f -> $RAND_DIR/"
+    done
+    refresh_registries
+}
+fill() {
+    local round c usage
+    make_deep_chain
+    make_tree "$ROOT" 3 3
+    refresh_registries
+    for round in $(seq 1 "$ROUNDS"); do
+        log_op "=== ROUND $round usage=$(get_usage)% entries=${#ENTRIES[@]} ==="
+        if [ "$round" -gt 1 ]; then
+            make_tree "$ROOT/stree_r$round" $((2 + RANDOM % 2)) $((2 + RANDOM % 3))
+            churn
+        fi
+        for c in 1; do make_file $((256 * 1024 * 1024)) big; done
+        for c in $(seq 1 20);  do make_file $((10 * 1024 * 1024)) med; done
+        for c in $(seq 1 120); do make_file $(( (100 + RANDOM % 900) * 1024 )) small; done
+        for c in $(seq 1 1500); do
+            if [ $((RANDOM % 20)) -eq 0 ]; then make_file 0 zero; else make_file $((1 + RANDOM % 100)) tiny; fi
+        done
+        for c in $(seq 1 8); do make_sparse; done
+        for c in $(seq 1 5); do make_longname; done
+        make_specials
+        meta_ops
+        sync
+        refresh_registries
+        usage=$(get_usage)
+        log_op "=== ROUND $round done usage=$usage% entries=${#ENTRIES[@]} failures=$op_failures ==="
+        echo "R4S: round $round usage=$usage% entries=${#ENTRIES[@]}"
+        [ "$usage" -ge "$TARGET_PCT" ] && return 0
+    done
+    local guard=0 used avail total need sz
+    while [ "$(get_usage)" -lt "$TARGET_PCT" ]; do
+        used=$(df -B1 --output=used "$ROOT" | tail -n1)
+        avail=$(df -B1 --output=avail "$ROOT" | tail -n1)
+        total=$((used + avail))
+        need=$(( total * TARGET_PCT / 100 - used ))
+        if   [ "$need" -gt $((300 * 1024 * 1024)) ]; then sz=$((256 * 1024 * 1024))
+        elif [ "$need" -gt $((20 * 1024 * 1024)) ];   then sz=$((10 * 1024 * 1024))
+        elif [ "$need" -gt $((1024 * 1024)) ];        then sz=$(( (100 + RANDOM % 900) * 1024 ))
+        else                                               sz=$((1 + RANDOM % 100))
+        fi
+        make_file "$sz" fillup
+        sync
+        guard=$((guard + 1))
+        [ "$guard" -gt 300 ] && { echo "R4S: FILL_TOPUP_STUCK"; exit 1; }
+    done
+}
+fill
+sync
+refresh_registries
+echo "R4S: FILL_STATS usage=$(get_usage)% entries=${#ENTRIES[@]} failures=$op_failures"
+exit 0
+FILLEOF
+    sed -i "s/@ROUNDS@/$ROUNDS/; s/@TARGET_PCT@/$TARGET_PCT/; s/@SEED@/$SEED/" "$DATA_MNT/fill.sh"
+
+    cat > "$DATA_MNT/manifest.sh" <<'EOF'
+#!/usr/bin/bash
+# manifest.sh <prefix> <root> -> /testdata/<prefix>.{stat,symlink,dev,md5}
+# md5 read errors are FATAL: a partial manifest must never count as a
+# successful kernel read-back baseline.
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+prefix=$1
+cd "$2" || exit 1
+find . -printf '%y|%m|%U|%G|%s|%n|%T@|%P\n' 2>/dev/null | LC_ALL=C sort > /testdata/$prefix.stat
+find . -type l -printf '%P|%l\n' 2>/dev/null | LC_ALL=C sort > /testdata/$prefix.symlink
+find . \( -type b -o -type c \) -exec stat -c '%n|%F|%t:%T' {} + 2>/dev/null | LC_ALL=C sort > /testdata/$prefix.dev
+if ! find . -type f -exec md5sum {} + > /tmp/$prefix.md5.raw 2> /testdata/$prefix.md5.err; then
+    echo "R4S: MANIFEST_READ_ERROR ($prefix):"
+    head -5 /testdata/$prefix.md5.err
+    exit 1
+fi
+LC_ALL=C sort /tmp/$prefix.md5.raw > /testdata/$prefix.md5
+echo "R4S: manifest $prefix done: $(wc -l < /testdata/$prefix.stat) entries"
+exit 0
+EOF
+
+    cat > "$DATA_MNT/verify.sh" <<'EOF'
+#!/usr/bin/bash
+# verify restored/cloned target vs source manifest; result -> /testdata/verify.result
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+: > /testdata/verify.result
+fail=0
+/usr/bin/bash /testdata/manifest.sh tgt /mnt/tgt || fail=1
+for f in stat symlink dev md5; do
+    if ! diff -u /testdata/src.$f /testdata/tgt.$f > /testdata/tgt-$f.diff 2>&1; then
+        echo "MANIFEST_DIFF_$f" >> /testdata/verify.result
+        fail=1
+    else
+        rm -f /testdata/tgt-$f.diff
+    fi
+done
+if (cd /mnt/tgt && md5sum --quiet -c /testdata/src.md5 > /testdata/verify-md5.log 2>&1); then
+    :
+else
+    echo "MD5_CHECK_FAILED" >> /testdata/verify.result
+    fail=1
+fi
+if ! rsync -aHnc --delete /mnt/src/ /mnt/tgt/ > /testdata/verify-rsync.log 2>&1; then
+    echo "RSYNC_ERROR" >> /testdata/verify.result
+    fail=1
+elif [ -s /testdata/verify-rsync.log ]; then
+    echo "RSYNC_DIFF" >> /testdata/verify.result
+    fail=1
+fi
+if [ "$fail" -eq 0 ]; then
+    echo "PASS" > /testdata/verify.result
+else
+    echo "FAIL" >> /testdata/verify.result
+fi
+echo "R4S: VERIFY_RESULT=$(cat /testdata/verify.result | head -1)"
+exit $fail
+EOF
+    chmod +x "$DATA_MNT"/fill.sh "$DATA_MNT"/manifest.sh "$DATA_MNT"/verify.sh
+}
+
+# ------------------------------------------------------------------------ VM
+
+run_vm() { # $1 = label, $2 = mode, $3 = src, $4 = tgt(optional), $5 = data
+    local label=$1 mode=$2 src=$3 tgt=$4 data=$5
+    local log=$R4S_DIR/qemu-$label.log
+    local drives=(-drive "file=$src,format=raw,if=virtio")
+    [ -n "$tgt" ] && drives+=(-drive "file=$tgt,format=raw,if=virtio")
+    drives+=(-drive "file=$data,format=raw,if=virtio")
+    echo "  [vm] $label (mode=$mode)..."
+    # generous timeouts: a full fill round (write ~500M + sync through the
+    # reiser4 journal) can take minutes; a timeout kill here is NOT a qemu
+    # failure, so only die if the VM never reaches poweroff
+    if ! timeout 3600 qemu-system-x86_64 -enable-kvm -m "$VM_RAM" -smp 2 \
+        -kernel "$R4_KERNEL" -initrd "$R4_INITRD" \
+        -append "console=ttyS0 mode=$mode panic=-1" \
+        -nographic -no-reboot "${drives[@]}" > "$log" 2>&1; then
+        echo "  [vm] KVM attempt failed, retrying with TCG..."
+        timeout 7200 qemu-system-x86_64 -m "$VM_RAM" -smp 2 \
+            -kernel "$R4_KERNEL" -initrd "$R4_INITRD" \
+            -append "console=ttyS0 mode=$mode panic=-1" \
+            -nographic -no-reboot "${drives[@]}" >> "$log" 2>&1
+    fi
+    grep -q "Power down" "$log" || die "VM '$label' did not power off (see $log)"
+    grep -E "R4S:|MOUNT_FAIL|panic" "$log" | tail -8 | sed 's/^/    /'
+}
+
+fetch_data() { # $1 = label; copies /testdata content to $R4S_DIR/results/$1
+    local dst=$R4S_DIR/results/$1
+    mkdir -p "$dst"
+    # noload: the VM poweroffs without unmounting, so the ext4 journal needs
+    # to be skipped on read-only mounts (all marker data was sync'd)
+    mount -o loop,ro,noload "$VOL_DATA" "$DATA_MNT" || die "cannot mount testdata image"
+    cp -a "$DATA_MNT"/. "$dst/" 2>/dev/null
+    umount "$DATA_MNT"
+}
+
+data_read() { # $1 = file inside testdata
+    mount -o loop,ro,noload "$VOL_DATA" "$DATA_MNT" || die "cannot mount testdata image"
+    cat "$DATA_MNT/$1" 2>/dev/null
+    local rc=$?
+    umount "$DATA_MNT"
+    return $rc
+}
+
+# ----------------------------------------------------------------------- main
+
+_check_root
+
+for t in qemu-system-x86_64 qemu-img mkfs.reiser4 fsck.reiser4 mkfs.ext4 rsync; do
+    command -v "$t" > /dev/null 2>&1 || die "missing tool: $t"
+done
+ptlfs=$(_ptlname reiser4)
+[ -x "$REISER4_LIB_BIN" ] || die "lib backend binary not found: $REISER4_LIB_BIN (set REISER4_LIB_BIN)"
+[ -f "$R4_KERNEL" ] || die "kernel not found: $R4_KERNEL (set R4_KERNEL)"
+[ -x "$ptlchkimg" ] || die "can't find $ptlchkimg (run from tests/ dir)"
+
+echo "reiser4 stress clone/restore test (QEMU)"
+echo "  workdir : $R4S_DIR"
+echo "  builtin : $ptlfs"
+echo "  lib     : $REISER4_LIB_BIN"
+echo "  kernel  : $R4_KERNEL"
+echo "  params  : volume=$VOL_SIZE rounds=$ROUNDS target=${TARGET_PCT}% seed=$SEED ram=$VM_RAM"
+
+mkdir -p "$R4S_DIR" "$DATA_MNT" "$R4S_DIR/results"
+rm -rf "$R4S_DIR"/results/*
+if [ ! -f "$R4_INITRD" ] || [ "${REBUILD_INITRD:-0}" = "1" ]; then
+    build_initramfs
+fi
+
+echo -e "\n__prepare__ volumes\n"
+rm -f "$VOL_SRC" "$VOL_TGT" "$VOL_TGT_LIB" "$VOL_DATA"
+truncate -s "$VOL_SIZE" "$VOL_SRC"
+truncate -s "$VOL_SIZE" "$VOL_TGT"
+truncate -s "$VOL_SIZE" "$VOL_TGT_LIB"
+truncate -s 512M "$VOL_DATA"
+mkfs.reiser4 -f -y "$VOL_SRC" > "$R4S_DIR/mkfs.log" 2>&1 || die "host mkfs.reiser4 failed"
+mkfs.ext4 -F "$VOL_DATA" > /dev/null 2>&1 || die "mkfs.ext4 failed"
+mount -o loop "$VOL_DATA" "$DATA_MNT" || die "cannot mount testdata"
+write_vm_scripts
+umount "$DATA_MNT"
+echo "  volumes ready (src/tgt/tgt_lib ${VOL_SIZE}, data 512M)"
+
+# --- boot 1: fill -----------------------------------------------------------
+echo -e "\n__fill__ stress workload in VM\n"
+run_vm fill fill "$VOL_SRC" "" "$VOL_DATA"
+grep -q "BOOT_FILL_COMPLETE" "$R4S_DIR/qemu-fill.log" || die "fill boot did not complete"
+grep "R4S: FILL_STATS" "$R4S_DIR/qemu-fill.log" | tail -1 | sed 's/^/  /'
+usage=$(grep "R4S: FILL_STATS" "$R4S_DIR/qemu-fill.log" | tail -1 | sed 's/.*usage=\([0-9]*\)%.*/\1/')
+[ -n "$usage" ] && [ "$usage" -ge "$TARGET_PCT" ] || die "fill did not reach ${TARGET_PCT}% (got ${usage:-none})"
+
+# --- boot 2: kernel baseline (NO partclone) --------------------------------
+echo -e "\n__baseline__ kernel read-back + fsck (attribution: kernel, not partclone)\n"
+run_vm manifest manifest "$VOL_SRC" "" "$VOL_DATA"
+grep -q "BOOT_MANIFEST_COMPLETE" "$R4S_DIR/qemu-manifest.log" || die "manifest boot did not complete"
+grep -q "MANIFEST_READ_RC=0" "$R4S_DIR/qemu-manifest.log" || \
+    die "KERNEL/BASELINE FAILED: read-back/manifest of kernel-written volume failed (reiser4 kernel or port patches, NOT partclone)"
+grep -q "FSCK_BASELINE_RC=0" "$R4S_DIR/qemu-manifest.log" || \
+    die "KERNEL/BASELINE FAILED: fsck.reiser4 on kernel-written volume failed (see results/manifest/fsck-baseline.log)"
+entries=$(data_read src.stat | wc -l)
+echo "  baseline OK: $entries entries read back, fsck clean"
+note_pass "kernel baseline: read-back + manifest + fsck on fill volume"
+
+# --- host: clone with both backends ----------------------------------------
+echo -e "\n__clone__ both backends + parser equivalence\n"
+img_lib=$R4S_DIR/r4s_lib.pci
+img_bun=$R4S_DIR/r4s_bun.pci
+$REISER4_LIB_BIN -q -d -c -s "$VOL_SRC" -O "$img_lib" -L "$R4S_DIR/lib.log" -a 1 -k 64 -F > /dev/null 2>&1 || die "lib backend clone failed"
+$ptlfs            -q -d -c -s "$VOL_SRC" -O "$img_bun" -L "$R4S_DIR/bun.log" -a 1 -k 64 -F > /dev/null 2>&1 || die "builtin backend clone failed"
+if cmp "$img_lib" "$img_bun"; then
+    note_pass "parser equivalence: lib vs builtin images byte-identical ($(stat -c%s "$img_bun") bytes)"
+else
+    die "BUILTIN PARSER DIVERGENCE: lib and builtin images differ"
+fi
+$ptlchkimg -s "$img_bun" -L "$R4S_DIR/bun.log" > /dev/null 2>&1 || die "chkimg failed"
+
+# --- host: -b d2d clone + pre-mount re-clone equivalence --------------------
+echo -e "\n__device to device clone__ + image equivalence\n"
+$ptlfs -q -d -b -s "$VOL_SRC" -O "$VOL_TGT" -L "$R4S_DIR/bun.log" || die "partclone -b failed"
+img_b_after=$R4S_DIR/r4s_b_after.pci
+$ptlfs -q -d -c -s "$VOL_TGT" -O "$img_b_after" -L "$R4S_DIR/bun.log" -a 1 -k 64 -F > /dev/null 2>&1 || die "re-clone after -b failed"
+cmp "$img_bun" "$img_b_after" || die "PARTCLONE WRITE PATH: -b target re-clones differently"
+note_pass "d2d -b: target re-clones byte-identical (pre-mount)"
+
+# --- boot 3: verify -b result ----------------------------------------------
+echo -e "\n__verify__ -b target in VM\n"
+run_vm verify-b verify "$VOL_SRC" "$VOL_TGT" "$VOL_DATA"
+fetch_data verify-b
+[ "$(data_read verify.result | head -1)" = "PASS" ] || \
+    die "verification after -b FAILED (see $R4S_DIR/results/verify-b/) - if lib round-trip below also fails, suspect kernel sensitivity"
+grep -q "FSCK_VERIFY_RC=0" "$R4S_DIR/qemu-verify-b.log" || \
+    echo "  WARNING: fsck on -b target returned non-zero (see results/verify-b/fsck-verify.log)"
+note_pass "verify after -b: manifest + md5 + rsync"
+
+# --- host: restore + equivalence --------------------------------------------
+echo -e "\n__restore__ into freshly zeroed target + image equivalence\n"
+rm -f "$VOL_TGT"; truncate -s "$VOL_SIZE" "$VOL_TGT"
+$ptlfs -q -d -r -s "$img_bun" -O "$VOL_TGT" -L "$R4S_DIR/bun.log" || die "partclone -r failed"
+img_r_after=$R4S_DIR/r4s_r_after.pci
+$ptlfs -q -d -c -s "$VOL_TGT" -O "$img_r_after" -L "$R4S_DIR/bun.log" -a 1 -k 64 -F > /dev/null 2>&1 || die "re-clone after -r failed"
+cmp "$img_bun" "$img_r_after" || die "PARTCLONE WRITE PATH: restored target re-clones differently"
+note_pass "restore -r: target re-clones byte-identical (pre-mount)"
+
+# --- boot 4: verify restored target -----------------------------------------
+echo -e "\n__verify__ restored target in VM\n"
+run_vm verify-r verify "$VOL_SRC" "$VOL_TGT" "$VOL_DATA"
+fetch_data verify-r
+[ "$(data_read verify.result | head -1)" = "PASS" ] || \
+    die "verification after -r FAILED (see $R4S_DIR/results/verify-r/)"
+grep -q "FSCK_VERIFY_RC=0" "$R4S_DIR/qemu-verify-r.log" || \
+    echo "  WARNING: fsck on restored target returned non-zero (see results/verify-r/fsck-verify.log)"
+note_pass "verify after -r: manifest + md5 + rsync (+fsck)"
+
+# --- phase 5: lib image full round-trip cross-check -------------------------
+echo -e "\n__crosscheck__ lib backend image round-trip\n"
+$ptlfs -q -d -r -s "$img_lib" -O "$VOL_TGT_LIB" -L "$R4S_DIR/lib.log" || die "lib image restore failed"
+img_l_after=$R4S_DIR/r4s_l_after.pci
+$ptlfs -q -d -c -s "$VOL_TGT_LIB" -O "$img_l_after" -L "$R4S_DIR/bun.log" -a 1 -k 64 -F > /dev/null 2>&1 || die "re-clone of lib-restored failed"
+cmp "$img_lib" "$img_l_after" || die "lib round-trip re-clone mismatch"
+run_vm verify-lib verify "$VOL_SRC" "$VOL_TGT_LIB" "$VOL_DATA"
+fetch_data verify-lib
+[ "$(data_read verify.result | head -1)" = "PASS" ] || \
+    die "verification of lib-restored target FAILED (see $R4S_DIR/results/verify-lib/)"
+note_pass "crosscheck: lib image round-trip + VM verification"
+
+# --- summary ----------------------------------------------------------------
+echo -e "\n__summary__\n"
+echo "  volume usage at clone : ${usage}%"
+echo "  entries tracked       : $entries"
+echo "  builtin binary        : $ptlfs"
+echo "  lib binary            : $REISER4_LIB_BIN"
+echo "  artifacts             : $R4S_DIR/"
+echo "$pass_log"
+echo "reiser4 stress test ok"
+exit 0

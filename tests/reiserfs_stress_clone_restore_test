@@ -1,0 +1,550 @@
+#!/bin/bash
+
+# ==============================================================================
+# Partclone reiserfs stress data clone/restore test (real partitions)
+#
+# Counterpart of data_clone_restore_test with a generated high-complexity
+# workload: instead of a plain `cp -r` of $data_pool, the source reiserfs is
+# filled by multiple seeded-random rounds of file operations (files of mixed
+# sizes from 1 GiB down to 1 byte and 0 byte, deep directory chains, wide
+# random trees, sparse files, hardlinks, symlinks incl. broken ones, cp -a,
+# touch/chmod/chown, setfacl incl. default ACLs, setfattr, fifos, device
+# nodes, random rm/mv churn) until ~80% of the partition is used. Then the
+# standard partclone round trip runs:
+#
+#   1. device-to-device clone (-b)      + manifest/md5/rsync verification
+#   2. device-to-image clone (-c, -k 64) + chkimg
+#   3. restore (-r) to the target partition
+#   4. re-clone the restored target BEFORE mounting it; the image must be
+#      byte-identical to the original one (bitmap-level equivalence)
+#   5. reiserfsck --check on the restored filesystem
+#   6. mount + manifest/md5/rsync verification of the restored filesystem
+#
+# Verification layers (all must pass):
+#   - manifest diff: find -printf (type/mode/uid/gid/size/nlink/mtime),
+#     symlink targets, device major:minor, getfacl -R, getfattr -R
+#   - md5sum -c of every regular file
+#   - rsync -aHAXnc --delete between source (ro) and target mounts
+#   - cmp of the two partclone images
+#   - reiserfsck --check exit status
+#
+# Environment:
+#   SOURCEPART/TARGETPART  partitions (default /dev/sdb1 /dev/sdc1)
+#   ROUNDS                 fill rounds          (default 5)
+#   TARGET_PCT             fill usage percent   (default 80)
+#   SEED                   randomness seed      (default 20261203)
+#
+# Requires: root, reiserfsprogs, acl, attr, rsync and the partclone.reiserfs
+# binary under ../src (the backend under test).
+#
+# NOTE on ACLs/xattrs: reiserfs needs the legacy "acl,user_xattr" mount
+# options for POSIX ACLs and the user.* namespace; mount_rfs() tries them
+# first and falls back to a plain mount, in which case the ACL/xattr layers
+# degrade with a warning.
+#
+# NOTE on determinism: the operation *sequence* (sizes, counts, choices) is
+# governed by $SEED and is reproducible; file contents and generated names
+# come from /dev/urandom and differ between runs, but every verification
+# layer compares against manifests taken at runtime, so this is harmless.
+# ==============================================================================
+
+. "$(dirname "$0")"/_common
+
+die() {
+    echo "FATAL: $*" >&2
+    echo "FATAL: $* (artifacts kept under /test for inspection)" >&2
+    exit 1
+}
+
+# ---------------------------------------------------------------- parameters
+
+source_partition="${SOURCEPART:-/dev/sdb1}"
+target_partition="${TARGETPART:-/dev/sdc1}"
+ROUNDS="${ROUNDS:-5}"
+TARGET_PCT="${TARGET_PCT:-80}"
+SEED="${SEED:-20261203}"
+
+BIG_PER_ROUND="${BIG_PER_ROUND:-2}"        # 1 GiB files per round
+MED_PER_ROUND="${MED_PER_ROUND:-20}"      # 10 MiB files per round
+SMALL_PER_ROUND="${SMALL_PER_ROUND:-120}" # 100 KiB - 1 MiB files per round
+TINY_PER_ROUND="${TINY_PER_ROUND:-1500}"  # 0 - 100 byte files per round
+SPARSE_PER_ROUND="${SPARSE_PER_ROUND:-8}" # sparse files per round
+LONGNAME_PER_ROUND="${LONGNAME_PER_ROUND:-5}"
+MAX_FILES="${MAX_FILES:-60000}"
+MAX_OP_FAILURES="${MAX_OP_FAILURES:-200}"
+
+src_mnt=/test/stress-src
+tgt_mnt=/test/stress-tgt
+img1=/test/reiserfs-stress.img
+img2=/test/reiserfs-stress-r.img
+clone_log=/test/clone-reiserfs-stress.log
+ops_log=/test/reiserfs-stress-ops.log
+man_dir=/test/reiserfs-stress-manifest
+rsync_out=/test/reiserfs-stress-rsync.out
+reiserfsck_log=/test/reiserfs-stress-reiserfsck.log
+
+RANDOM=$SEED
+file_seq=0
+op_failures=0
+acl_ok=1
+xattr_ok=1
+pass_log=""
+
+# ------------------------------------------------------------------- helpers
+
+log_op() { echo "[$(date +%T)] $*" >> "$ops_log"; }
+
+note_pass() { pass_log="${pass_log}  PASS  $*"$'\n'; echo "PASS  $*"; }
+
+# reiserfs needs the legacy "acl" and "user_xattr" mount options for POSIX
+# ACLs and the user.* xattr namespace; try them first, fall back to a plain
+# mount on kernels that no longer accept them (layers degrade via sanity
+# checks below).
+mount_rfs() { # $1 = device, $2 = mountpoint, $3 = ro|rw
+    local dev=$1 mnt=$2 mode=$3
+    if [ "$mode" = ro ]; then
+        mount -o ro,acl,user_xattr -t reiserfs "$dev" "$mnt" 2>/dev/null ||
+            mount -o ro -t reiserfs "$dev" "$mnt"
+    else
+        mount -o acl,user_xattr -t reiserfs "$dev" "$mnt" 2>/dev/null ||
+            mount -t reiserfs "$dev" "$mnt"
+    fi
+}
+
+refresh_registries() {
+    mapfile -t ENTRIES < <(find "$src_mnt" -mindepth 1 2>/dev/null | LC_ALL=C sort)
+    mapfile -t DIRS    < <(find "$src_mnt" -type d 2>/dev/null | LC_ALL=C sort)
+    mapfile -t REGFILES < <(find "$src_mnt" -type f -size +0c 2>/dev/null | LC_ALL=C sort)
+}
+
+# The pick_* helpers must run in the main shell: $RANDOM inside a command
+# substitution subshell would not advance the parent seed.
+pick_dir()     { RAND_DIR=${DIRS[$((RANDOM % ${#DIRS[@]}))]}; }
+pick_entry()   { RAND_ENTRY=${ENTRIES[$((RANDOM % ${#ENTRIES[@]}))]}; }
+pick_regfile() { RAND_FILE=${REGFILES[$((RANDOM % ${#REGFILES[@]}))]}; }
+
+get_usage() { df --output=pcent "$src_mnt" | tail -n1 | tr -dc '0-9'; }
+
+op_failed() {
+    op_failures=$((op_failures + 1))
+    [ "$op_failures" -le "$MAX_OP_FAILURES" ] || die "too many failed fill operations ($op_failures)"
+}
+
+# ------------------------------------------------------------------- filling
+
+WEIRD=('' '' '' '' '' '' '-sp ace' "_q'uote" '-UTF8-中文' '.dotfile')
+
+new_name() { # sets RAND_NAME: f<seq><hex>[weird suffix]
+    local suffix=${WEIRD[$((RANDOM % ${#WEIRD[@]}))]}
+    RAND_NAME="f${file_seq}_$(printf '%x' $((RANDOM * 32768 + RANDOM)))${suffix}"
+}
+
+make_file() { # $1 = size in bytes, $2 = tag for the ops log
+    local bytes=$1 tag=$2 d f
+    [ "${#DIRS[@]}" -gt 0 ] || return 0
+    pick_dir
+    new_name
+    d=$RAND_DIR
+    f="$d/$RAND_NAME"
+    file_seq=$((file_seq + 1))
+    if [ "$bytes" -eq 0 ]; then
+        : > "$f" 2>/dev/null || { op_failed; return 0; }
+    else
+        head -c "$bytes" /dev/urandom > "$f" 2>/dev/null || { op_failed; return 0; }
+    fi
+    log_op "CREATE $tag $bytes $f"
+}
+
+make_sparse() {
+    [ "${#DIRS[@]}" -gt 0 ] || return 0
+    pick_dir
+    new_name
+    local f="$RAND_DIR/$RAND_NAME"
+    file_seq=$((file_seq + 1))
+    local off1=$((RANDOM % 200)) off2=$((off1 + 50 + RANDOM % 200))
+    dd if=/dev/urandom of="$f" bs=1M seek=$off1 count=1 conv=notrunc status=none 2>/dev/null || { op_failed; return 0; }
+    dd if=/dev/urandom of="$f" bs=1M seek=$off2 count=2 conv=notrunc status=none 2>/dev/null || { op_failed; return 0; }
+    log_op "SPARSE 3M@${off1}MB $f"
+}
+
+make_longname() {
+    [ "${#DIRS[@]}" -gt 0 ] || return 0
+    pick_dir
+    local len=$((200 + RANDOM % 2800)) f
+    f="$RAND_DIR/$(tr -dc 'a-zA-Z0-9' < /dev/urandom | head -c $len)"
+    file_seq=$((file_seq + 1))
+    head -c $((1 + RANDOM % 4096)) /dev/urandom > "$f" 2>/dev/null || { op_failed; return 0; }
+    log_op "LONGNAME $len $f"
+}
+
+make_specials() { # fifo, device nodes, symlinks, hardlinks
+    [ "${#DIRS[@]}" -gt 0 ] || return 0
+    local d n i target
+    for i in fifo dev; do
+        pick_dir
+        new_name
+        d=$RAND_DIR
+        file_seq=$((file_seq + 1))
+        case $i in
+            fifo) mkfifo "$d/$RAND_NAME" 2>/dev/null || { op_failed; continue; } ;;
+            dev)  mknod "$d/$RAND_NAME" c 1 3 2>/dev/null || { op_failed; continue; }
+                  mknod "$d/nb${file_seq}" b 7 $((200 + RANDOM % 50)) 2>/dev/null || op_failed ;;
+        esac
+        log_op "SPECIAL $i $d/$RAND_NAME"
+    done
+    for i in 1 2 3; do
+        [ "${#REGFILES[@]}" -gt 0 ] || break
+        pick_dir
+        new_name
+        d=$RAND_DIR
+        file_seq=$((file_seq + 1))
+        case $((RANDOM % 3)) in
+            0) # absolute symlink to an existing file
+                pick_regfile
+                target=$RAND_FILE ;;
+            1) # relative symlink
+                pick_regfile
+                target="../$(basename "$RAND_FILE")" ;;
+            2) # broken symlink
+                target="/nonexistent/brk$RANDOM" ;;
+        esac
+        ln -s "$target" "$d/$RAND_NAME" 2>/dev/null || { op_failed; continue; }
+        log_op "SYMLINK -> $target $d/$RAND_NAME"
+    done
+    # hardlinks and cp -a copies of existing regular files
+    for i in 1 2; do
+        [ "${#REGFILES[@]}" -gt 0 ] || break
+        pick_regfile
+        pick_dir
+        new_name
+        file_seq=$((file_seq + 1))
+        if [ $i -eq 1 ]; then
+            ln "$RAND_FILE" "$RAND_DIR/$RAND_NAME" 2>/dev/null || { op_failed; continue; }
+            log_op "HARDLINK $RAND_FILE -> $RAND_DIR/$RAND_NAME"
+        else
+            cp -a "$RAND_FILE" "$RAND_DIR/$RAND_NAME" 2>/dev/null || { op_failed; continue; }
+            log_op "CP-A $RAND_FILE -> $RAND_DIR/$RAND_NAME"
+        fi
+    done
+}
+
+meta_ops() { # touch/chmod/chown/setfacl/setfattr on existing entries
+    local f d i mode
+    for i in $(seq 1 8); do
+        [ "${#ENTRIES[@]}" -gt 0 ] || return 0
+        pick_entry
+        f=$RAND_ENTRY
+        case $((RANDOM % 5)) in
+            0) touch -d "@$(( RANDOM * 32768 + RANDOM ))" "$f" 2>/dev/null || op_failed ;;
+            1) mode=$(printf '%o' $(( (RANDOM % 512) | 0400 )))
+               chmod "$mode" "$f" 2>/dev/null || op_failed ;;
+            2) chown "$((RANDOM % 3000)):$((RANDOM % 3000))" "$f" 2>/dev/null || op_failed ;;
+            3) if [ "$acl_ok" -eq 1 ]; then
+                   setfacl -m "u:$((1000 + RANDOM % 500)):rw-,g:$((2000 + RANDOM % 500)):r--" "$f" 2>/dev/null || op_failed
+               fi ;;
+            4) if [ "$xattr_ok" -eq 1 ]; then
+                   setfattr -n user.stress -v "v$RANDOM-$file_seq" "$f" 2>/dev/null || op_failed
+               fi ;;
+        esac
+    done
+    # default ACLs on a few directories
+    for i in $(seq 1 3); do
+        [ "$acl_ok" -eq 1 ] || break
+        [ "${#DIRS[@]}" -gt 0 ] || break
+        pick_dir
+        d=$RAND_DIR
+        setfacl -d -m "u:$((1000 + RANDOM % 500)):rwx,g::r-x,o::r-x" "$d" 2>/dev/null || op_failed
+    done
+    log_op "METAOPS batch (touch/chmod/chown/setfacl/setfattr)"
+}
+
+make_deep_chain() {
+    local p="$src_mnt" i
+    for i in $(seq 1 100); do
+        p="$p/L$i"
+    done
+    mkdir -p "$p" 2>/dev/null || op_failed
+    log_op "DEEPCHAIN depth=100 $p"
+}
+
+make_tree() { # $1 = max depth, $2 = max breadth
+    local base=$1 depth=$2 breadth=$3 i d
+    [ "$depth" -eq 0 ] && return 0
+    for i in $(seq 1 "$breadth"); do
+        d="$base/dir${i}_$(printf '%x' $RANDOM)"
+        mkdir -p "$d" 2>/dev/null || { op_failed; continue; }
+        make_tree "$d" $((depth - 1)) $((1 + RANDOM % breadth))
+    done
+}
+
+churn() { # random rm + mv of existing entries (bitmap hole punching)
+    local rate=$((10 + RANDOM % 11)) f n i
+    for f in "${ENTRIES[@]}"; do
+        [ $((RANDOM % 100)) -lt "$rate" ] || continue
+        rm -rf -- "$f" 2>/dev/null && log_op "RM $f"
+    done
+    n=$((5 + RANDOM % 10))
+    for i in $(seq 1 "$n"); do
+        [ "${#ENTRIES[@]}" -gt 0 ] || break
+        [ "${#DIRS[@]}" -gt 0 ] || break
+        pick_entry
+        f=$RAND_ENTRY
+        [ -e "$f" ] || continue
+        pick_dir
+        mv -- "$f" "$RAND_DIR/" 2>/dev/null && log_op "MV $f -> $RAND_DIR/"
+    done
+    refresh_registries
+}
+
+fill() {
+    local round c usage
+    make_deep_chain
+    make_tree "$src_mnt" 3 3
+    refresh_registries
+    for round in $(seq 1 "$ROUNDS"); do
+        log_op "=== ROUND $round usage=$(get_usage)% entries=${#ENTRIES[@]} ==="
+        if [ "$round" -gt 1 ]; then
+            make_tree "$src_mnt/stree_r$round" $((2 + RANDOM % 2)) $((2 + RANDOM % 3))
+            churn
+        fi
+        for c in $(seq 1 "$BIG_PER_ROUND");     do make_file $((1024 * 1024 * 1024)) big;   done
+        for c in $(seq 1 "$MED_PER_ROUND");     do make_file $((10 * 1024 * 1024))     med;   done
+        for c in $(seq 1 "$SMALL_PER_ROUND");   do make_file $(( (100 + RANDOM % 900) * 1024 )) small; done
+        for c in $(seq 1 "$TINY_PER_ROUND");    do
+            if [ $((RANDOM % 20)) -eq 0 ]; then make_file 0 zero; else make_file $((1 + RANDOM % 100)) tiny; fi
+        done
+        for c in $(seq 1 "$SPARSE_PER_ROUND");  do make_sparse;   done
+        for c in $(seq 1 "$LONGNAME_PER_ROUND"); do make_longname; done
+        make_specials
+        meta_ops
+        sync
+        refresh_registries
+        usage=$(get_usage)
+        log_op "=== ROUND $round done usage=$usage% entries=${#ENTRIES[@]} failures=$op_failures ==="
+        [ "$usage" -ge "$TARGET_PCT" ] && return 0
+        [ "${#ENTRIES[@]}" -ge "$MAX_FILES" ] && return 0
+    done
+    # top-up with deficit-sized files until the target percentage is reached
+    local guard=0 used avail total need sz
+    while [ "$(get_usage)" -lt "$TARGET_PCT" ]; do
+        used=$(df -B1 --output=used "$src_mnt" | tail -n1)
+        avail=$(df -B1 --output=avail "$src_mnt" | tail -n1)
+        total=$((used + avail))
+        need=$(( total * TARGET_PCT / 100 - used ))
+        if   [ "$need" -gt $((1200 * 1024 * 1024)) ]; then sz=$((1024 * 1024 * 1024))
+        elif [ "$need" -gt $((20 * 1024 * 1024)) ];   then sz=$((10 * 1024 * 1024))
+        elif [ "$need" -gt $((1024 * 1024)) ];        then sz=$(( (100 + RANDOM % 900) * 1024 ))
+        else                                               sz=$((1 + RANDOM % 100))
+        fi
+        make_file "$sz" fillup
+        sync
+        guard=$((guard + 1))
+        [ "$guard" -gt 200 ] && die "top-up loop did not converge"
+    done
+}
+
+# ----------------------------------------------------------------- manifests
+
+take_manifest() { # $1 = mount root, $2 = output prefix
+    local root=$1 out=$2
+    (
+        cd "$root" || exit 1
+        find . -printf '%y|%m|%U|%G|%s|%n|%T@|%P\n' 2>/dev/null | LC_ALL=C sort > "${out}.stat"
+        find . -type l -printf '%P|%l\n' 2>/dev/null | LC_ALL=C sort > "${out}.symlink"
+        find . -type f -exec md5sum {} + 2>/dev/null | LC_ALL=C sort > "${out}.md5"
+        find . \( -type b -o -type c \) -exec stat -c '%n|%F|%t:%T' {} + 2>/dev/null | LC_ALL=C sort > "${out}.dev"
+        # sort getfacl/getfattr blocks by file name for a deterministic diff
+        getfacl -R -p --numeric . 2>/dev/null | awk '
+            /^# file: /{ if (buf != "") print buf; buf = $0; next }
+            { buf = buf "\n" $0 }
+            END{ if (buf != "") print buf }' | LC_ALL=C sort > "${out}.acl"
+        getfattr -R -d . 2>/dev/null | awk '
+            /^# file: /{ if (buf != "") print buf; buf = $0; next }
+            { buf = buf "\n" $0 }
+            END{ if (buf != "") print buf }' | LC_ALL=C sort > "${out}.xattr"
+    ) || die "manifest generation failed under $root"
+}
+
+verify_data() { # $1 = label; needs src (ro) and tgt mounted
+    local label=$1 f failed=0
+    take_manifest "$tgt_mnt" "$man_dir/tgt-$label"
+    for f in stat symlink dev md5 acl xattr; do
+        if ! diff -u "$man_dir/src.$f" "$man_dir/tgt-$label.$f" > "$man_dir/tgt-$label.$f.diff" 2>&1; then
+            echo "FAIL  manifest '$f' differs after $label (see $man_dir/tgt-$label.$f.diff)"
+            failed=1
+        else
+            rm -f "$man_dir/tgt-$label.$f.diff"
+        fi
+    done
+    [ "$failed" -eq 1 ] && return 1
+    if ! (cd "$tgt_mnt" && md5sum --quiet -c "$man_dir/src.md5" > "$man_dir/tgt-$label.md5check.log" 2>&1); then
+        echo "FAIL  md5sum -c after $label:"
+        head -20 "$man_dir/tgt-$label.md5check.log"
+        return 1
+    fi
+    if ! rsync -aHAXnc --delete "$src_mnt/" "$tgt_mnt/" > "$rsync_out" 2>&1; then
+        echo "FAIL  rsync error after $label:"
+        head -20 "$rsync_out"
+        return 1
+    fi
+    if [ -s "$rsync_out" ]; then
+        echo "FAIL  rsync found differences after $label:"
+        head -20 "$rsync_out"
+        return 1
+    fi
+    note_pass "$label: manifest diff + md5sum -c + rsync -aHAXnc --delete"
+    return 0
+}
+
+# ---------------------------------------------------------------------- main
+
+_check_root
+
+for t in mkfs.reiserfs reiserfsck setfacl getfacl setfattr getfattr rsync blkdiscard; do
+    command -v "$t" > /dev/null 2>&1 || die "missing tool: $t"
+done
+modprobe reiserfs > /dev/null 2>&1 || true
+grep -q reiserfs /proc/filesystems || die "kernel reiserfs support not available"
+
+ptlfs=$(_ptlname reiserfs)
+[ -x "$ptlchkimg" ] || die "can't find $ptlchkimg (run from tests/ dir)"
+
+case "$source_partition" in /dev/*) ;; *) die "SOURCEPART must be a /dev/ node" ;; esac
+case "$target_partition" in /dev/*) ;; *) die "TARGETPART must be a /dev/ node" ;; esac
+[ "$source_partition" != "$target_partition" ] || die "source and target are the same partition"
+
+# recover from a crashed previous run of this script (our own mountpoints only)
+mkdir -p "$src_mnt" "$tgt_mnt"
+umount "$src_mnt" 2>/dev/null || true
+umount "$tgt_mnt" 2>/dev/null || true
+
+findmnt -n "$source_partition" > /dev/null && die "$source_partition is mounted"
+findmnt -n "$target_partition" > /dev/null && die "$target_partition is mounted"
+
+echo "reiserfs stress clone/restore test"
+echo "  source : $source_partition"
+echo "  target : $target_partition"
+echo "  params : rounds=$ROUNDS target=${TARGET_PCT}% seed=$SEED"
+echo "  binary : $ptlfs"
+strings "$ptlfs" | grep -q libreiserfs && echo "  WARNING: binary links progsreiserfs (lib backend?)" || true
+
+: > "$ops_log"
+rm -rf "$man_dir"
+mkdir -p "$man_dir" "$src_mnt" "$tgt_mnt"
+
+# --- clean partitions
+echo -e "\n__clean__ partitions\n"
+wipefs -a "$source_partition" > /dev/null 2>&1 || true
+wipefs -a "$target_partition" > /dev/null 2>&1 || true
+if lsblk -n -o DISC-GRAN "$source_partition" | grep -qv '^0B'; then
+    blkdiscard "$source_partition"
+    blkdiscard "$target_partition"
+else
+    dd if=/dev/zero of="$source_partition" bs=1M count=4096 status=none
+    dd if=/dev/zero of="$target_partition" bs=1M count=4096 status=none
+fi
+
+# --- format and mount source
+echo -e "\n__format__ $source_partition as reiserfs\n"
+mkfs.reiserfs -q "$source_partition" || die "mkfs.reiserfs failed"
+mount_rfs "$source_partition" "$src_mnt" rw || die "mount source failed"
+
+# ACL/xattr sanity check (depends on mount options, see mount_rfs)
+touch "$src_mnt/.acltest"
+if setfacl -m u:1000:rw- "$src_mnt/.acltest" 2>/dev/null; then
+    acl_ok=1
+else
+    acl_ok=0
+    echo "  WARNING: setfacl not supported, ACL layer skipped"
+fi
+if setfattr -n user.t -v 1 "$src_mnt/.acltest" 2>/dev/null; then
+    xattr_ok=1
+else
+    xattr_ok=0
+    echo "  WARNING: setfattr user.* not supported, xattr layer skipped"
+fi
+rm -f "$src_mnt/.acltest"
+
+# --- fill with the stress workload
+echo -e "\n__fill__ stress workload (target ${TARGET_PCT}%)\n"
+fill
+sync
+refresh_registries
+echo "  usage: $(get_usage)%  entries: ${#ENTRIES[@]}  op failures: $op_failures"
+final_usage=$(get_usage)
+[ "$final_usage" -ge "$TARGET_PCT" ] || die "fill did not reach ${TARGET_PCT}%"
+
+# --- source manifest
+# Remount read-only first: reiserfs stat-data stores mtime with second
+# granularity, but in-memory inodes may still carry nanoseconds for files
+# created this session. Re-reading from disk normalizes every timestamp
+# before the manifest is taken, otherwise the manifest diff would report
+# bogus nanosecond differences against the cloned target.
+echo -e "\n__manifest__ source\n"
+sync
+umount "$src_mnt" || die "umount source failed"
+mount_rfs "$source_partition" "$src_mnt" ro || die "ro-mount source failed"
+take_manifest "$src_mnt" "$man_dir/src"
+echo "  files tracked: $(wc -l < "$man_dir/src.stat")"
+umount "$src_mnt" || die "umount source failed"
+
+# --- phase A: device-to-device clone
+echo -e "\n__device to device clone__, $source_partition to $target_partition\n"
+$ptlfs -q -d -b -s "$source_partition" -o "$target_partition" -L "$clone_log" || die "partclone -b failed"
+mount_rfs "$source_partition" "$src_mnt" ro || die "ro-mount source failed"
+mount_rfs "$target_partition" "$tgt_mnt" rw || die "mount target failed"
+verify_data "after-b" || die "verification after -b failed"
+umount "$src_mnt" "$tgt_mnt" || die "umount failed"
+
+# --- phase B: device to image
+enable_xxhash=$(_check_xxhash)
+if [ "$enable_xxhash" = 1 ]; then csum_mode=3; else csum_mode=1; fi
+echo -e "\n__device to image clone__, $source_partition to $img1 (csum mode $csum_mode)\n"
+$ptlfs -q -d -c -s "$source_partition" -O "$img1" -L "$clone_log" -a $csum_mode -k 64 || die "partclone -c failed"
+$ptlchkimg -s "$img1" -L "$clone_log" || die "partclone.chkimg failed"
+
+# --- phase C: restore image to target
+echo -e "\n__restore image to device__, $img1 to $target_partition\n"
+dd if=/dev/zero of="$target_partition" bs=512 count=32 status=none
+$ptlfs -q -d -r -s "$img1" -o "$target_partition" -L "$clone_log" || die "partclone -r failed"
+
+# --- phase D: image equivalence (target must NOT be mounted yet)
+echo -e "\n__re-clone__ restored target (pre-mount) and compare images\n"
+$ptlfs -q -d -c -s "$target_partition" -O "$img2" -L "$clone_log" -a $csum_mode -k 64 || die "re-clone failed"
+if cmp "$img1" "$img2"; then
+    note_pass "image equivalence: re-clone of restored target is byte-identical"
+else
+    die "restored target re-clones to a different image (bitmap or data divergence)"
+fi
+rm -f "$img2"
+
+# --- phase E: independent structural check
+echo -e "\n__reiserfsck__ --check on restored $target_partition\n"
+if reiserfsck --yes --check "$target_partition" > "$reiserfsck_log" 2>&1; then
+    note_pass "reiserfsck --check on restored filesystem"
+else
+    rc=$?
+    tail -20 "$reiserfsck_log"
+    die "reiserfsck --check failed (rc=$rc)"
+fi
+
+# --- phase F: mount and verify restored target
+echo -e "\n__check data__ after restore\n"
+mount_rfs "$source_partition" "$src_mnt" ro || die "ro-mount source failed"
+mount_rfs "$target_partition" "$tgt_mnt" rw || die "mount target failed"
+verify_data "after-r" || die "verification after -r failed"
+umount "$src_mnt" "$tgt_mnt" || die "umount failed"
+debugreiserfs "$target_partition" 2>/dev/null | grep -E "Filesystem state|Number of bitmaps|Count of blocks" | sed 's/^/  /'
+
+# --- summary
+echo -e "\n__summary__\n"
+echo "  source usage at clone time : ${final_usage}%"
+echo "  entries tracked            : $(wc -l < "$man_dir/src.stat")"
+echo "  op failures during fill    : $op_failures"
+echo "  ops journal                : $ops_log"
+echo "  manifests                  : $man_dir/"
+echo "  clone log                  : $clone_log"
+echo "$pass_log"
+echo "reiserfs stress test ok"
+rm -f "$img1"
+exit 0
