@@ -499,8 +499,9 @@ static int dump_file(struct f2fs_sb_info *sbi, struct node_info *ni,
 		return dump_inode_blk(sbi, ni->ino, node_blk);
 
 	printf("Do you want to dump this file into ./lost_found/? [Y/N] ");
-	ret = scanf("%s", ans);
-	ASSERT(ret >= 0);
+	ret = scanf("%254s", ans);
+	if (ret != 1)
+		return -1;
 
 	if (!strcasecmp(ans, "y")) {
 dump:

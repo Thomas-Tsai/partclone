@@ -607,6 +607,7 @@ char *get_rootdev()
 	struct stat sb;
 	int fd, ret;
 	char buf[PATH_MAX + 1];
+	char fmt[32];
 	char *uevent, *ptr;
 	char *rootdev;
 
@@ -632,17 +633,19 @@ char *get_rootdev()
 	uevent = malloc(ret + 1);
 	ASSERT(uevent);
 
-	uevent[ret] = '\0';
-
 	ret = read(fd, uevent, ret);
 	close(fd);
+	if (ret < 0)
+		goto out_free;
+	uevent[ret] = '\0';
 
 	ptr = strstr(uevent, "DEVNAME");
 	if (!ptr)
 		goto out_free;
 
-	ret = sscanf(ptr, "DEVNAME=%s\n", buf);
-	if (strlen(buf) == 0)
+	snprintf(fmt, sizeof(fmt), "DEVNAME=%%%zus\n", sizeof(buf) - 1);
+	ret = sscanf(ptr, fmt, buf);
+	if (ret != 1 || strlen(buf) == 0)
 		goto out_free;
 
 	ret = strlen(buf) + 5;
