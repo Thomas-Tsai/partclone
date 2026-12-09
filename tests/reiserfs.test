@@ -1,2 +1,6 @@
 #!/bin/bash
+if ! command -v mkfs.reiserfs >/dev/null 2>&1; then
+    echo "mkfs.reiserfs not found (install reiserfsprogs); skipping."
+    exit 77
+fi
 "$(dirname "$0")"/mini_clone_restore_test reiserfs
