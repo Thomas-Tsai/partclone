@@ -286,6 +286,10 @@ extern void Ncurses_progress_update(struct progress_bar *prog, unsigned long lon
     char blockbuf[BUFSIZE];
     prog_stat_t prog_stat;
 
+    /// rebuild the window layout when the terminal size changed (#199)
+    if (check_ncurses_resize() == 0)
+        return;
+
     memset(&prog_stat, 0, sizeof(prog_stat_t));
     progress_calculate_stat(prog, copied, current, done, &prog_stat);
 

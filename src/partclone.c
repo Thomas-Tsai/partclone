@@ -71,6 +71,15 @@ WINDOW *tbar_win;
 WINDOW *ptclscr_win;
 SCREEN *ptclscr;
 int log_y_line = 0;
+int ncurses_term_y = 0;
+int ncurses_term_x = 0;
+/// layout constants for the ncurses windows
+#define PTCL_LOG_LINE   12
+#define PTCL_LOG_ROW    60
+#define PTCL_GAP        0
+#define PTCL_P_LINE     8
+#define PTCL_MIN_TERM_Y (PTCL_LOG_LINE+PTCL_GAP+PTCL_P_LINE+3)
+#define PTCL_MIN_TERM_X (PTCL_LOG_ROW+2)
 #endif
 
 #define OPT_OFFSET_DOMAIN  1000
@@ -764,67 +773,39 @@ unsigned long long cnv_blocks_to_bytes(unsigned long long block_offset, unsigned
 
 /**
  * Ncurses Text User Interface
- * open_ncurses	    - open text window
- * close_ncurses    - close text window
+ * build_ncurses_layout	- create sub windows inside ptclscr_win
+ * open_ncurses		- open text window
+ * close_ncurses	- close text window
+ * check_ncurses_resize	- rebuild windows when terminal size changed
  */
-int open_ncurses() {
 #ifdef HAVE_LIBNCURSESW
-	int debug = 1;
-
-	FILE *in = fopen( "/dev/stderr", "r" );
-	FILE *out = fopen( "/dev/stderr", "w" );
+static int build_ncurses_layout() {
 	int terminal_x = 0;
 	int terminal_y = 0;
-
-	ptclscr = newterm(NULL, out, in);
-	refresh();
-	if (!ptclscr)
-		log_mesg(0, 1, 1, debug, "partclone ncurses initial error\n");
-	if (!set_term(ptclscr))
-		log_mesg(0, 1, 1, debug, "partclone ncurses set term error\n");
-	ptclscr_win = newwin(LINES, COLS, 0, 0);
 
 	// check terminal width and height
 	getmaxyx(ptclscr_win, terminal_y, terminal_x);
 
 	// set window position
-	int log_line = 12;
-	int log_row = 60;
+	int log_line = PTCL_LOG_LINE;
+	int log_row = PTCL_LOG_ROW;
 	int log_y_pos = (terminal_y-24)/2+2;
 	int log_x_pos = (terminal_x-log_row)/2;
-	int gap = 0;
-	int p_line = 8;
+	int gap = PTCL_GAP;
+	int p_line = PTCL_P_LINE;
 	int p_row = log_row;
 	int p_y_pos = log_y_pos+log_line+gap;
 	int p_x_pos = log_x_pos;
 
 	int size_ok = 1;
 
-	if (terminal_y < (log_line+gap+p_line+3))
+	if (terminal_y < PTCL_MIN_TERM_Y)
 		size_ok = 0;
-	if (terminal_x < (log_row+2))
+	if (terminal_x < PTCL_MIN_TERM_X)
 		size_ok = 0;
 
-	if (size_ok == 0) {
-		log_mesg(0, 0, 0, debug, "Terminal width(%i) or height(%i) too small\n", terminal_x, terminal_y);
+	if (size_ok == 0)
 		return 0;
-	}
-
-	/// check color pair
-	if (!has_colors()) {
-		log_mesg(0, 0, 0, debug, "Terminal color error\n");
-		return 0;
-	}
-
-	if (start_color() != OK){
-		log_mesg(0, 0, 0, debug, "Terminal can't start color mode\n");
-		return 0;
-	}
-
-	/// define color
-	init_pair(1, COLOR_WHITE, COLOR_BLUE); ///stdscr
-	init_pair(2, COLOR_RED, COLOR_WHITE); ///sub window
-	init_pair(3, COLOR_BLUE, COLOR_WHITE); ///sub window
 
 	/// write background color
 	bkgd(COLOR_PAIR(1));
@@ -868,12 +849,125 @@ int open_ncurses() {
 	refresh();
 
 	scrollok(log_win, TRUE);
+	log_y_line = 0;
 
 	if (touchwin(ptclscr_win) == ERR)
 		return 0;
 
 	refresh();
 
+	return 1;
+}
+#endif
+
+int open_ncurses() {
+#ifdef HAVE_LIBNCURSESW
+	int debug = 1;
+
+	FILE *in = fopen( "/dev/stderr", "r" );
+	FILE *out = fopen( "/dev/stderr", "w" );
+	int terminal_x = 0;
+	int terminal_y = 0;
+
+	ptclscr = newterm(NULL, out, in);
+	refresh();
+	if (!ptclscr)
+		log_mesg(0, 1, 1, debug, "partclone ncurses initial error\n");
+	if (!set_term(ptclscr))
+		log_mesg(0, 1, 1, debug, "partclone ncurses set term error\n");
+	ptclscr_win = newwin(LINES, COLS, 0, 0);
+
+	// check terminal width and height
+	getmaxyx(ptclscr_win, terminal_y, terminal_x);
+
+	int size_ok = 1;
+
+	if (terminal_y < PTCL_MIN_TERM_Y)
+		size_ok = 0;
+	if (terminal_x < PTCL_MIN_TERM_X)
+		size_ok = 0;
+
+	if (size_ok == 0) {
+		log_mesg(0, 0, 0, debug, "Terminal width(%i) or height(%i) too small\n", terminal_x, terminal_y);
+		return 0;
+	}
+
+	/// check color pair
+	if (!has_colors()) {
+		log_mesg(0, 0, 0, debug, "Terminal color error\n");
+		return 0;
+	}
+
+	if (start_color() != OK){
+		log_mesg(0, 0, 0, debug, "Terminal can't start color mode\n");
+		return 0;
+	}
+
+	/// define color
+	init_pair(1, COLOR_WHITE, COLOR_BLUE); ///stdscr
+	init_pair(2, COLOR_RED, COLOR_WHITE); ///sub window
+	init_pair(3, COLOR_BLUE, COLOR_WHITE); ///sub window
+
+	ncurses_term_y = terminal_y;
+	ncurses_term_x = terminal_x;
+
+	return build_ncurses_layout();
+
+#endif
+	return 1;
+}
+
+/**
+ * check_ncurses_resize - poll the real terminal size and rebuild the
+ * window layout when it changed, so the progress view is redrawn after
+ * the terminal is shrunk and expanded again (#199).
+ * return 1 when the layout is usable, 0 when the terminal is too small.
+ */
+int check_ncurses_resize() {
+#ifdef HAVE_LIBNCURSESW
+	if (ptclscr != NULL) {
+		struct winsize ws;
+		int resized = 0;
+
+#ifdef TIOCGWINSZ
+		/// ncurses is initialised on /dev/stderr, poll that terminal
+		if ((ioctl(STDERR_FILENO, TIOCGWINSZ, &ws) == 0) && (ws.ws_row > 0) && (ws.ws_col > 0)) {
+			if ((ws.ws_row != (unsigned short)ncurses_term_y) || (ws.ws_col != (unsigned short)ncurses_term_x)) {
+				ncurses_term_y = ws.ws_row;
+				ncurses_term_x = ws.ws_col;
+				resized = 1;
+			}
+		}
+#endif
+
+		if (resized) {
+			/// tear down the old layout before resizing,
+			/// sub windows share the buffer of ptclscr_win
+			if (log_win)   { delwin(log_win);   log_win = NULL; }
+			if (p_win)     { delwin(p_win);     p_win = NULL; }
+			if (bar_win)   { delwin(bar_win);   bar_win = NULL; }
+			if (tbar_win)  { delwin(tbar_win);  tbar_win = NULL; }
+			if (box_win)   { delwin(box_win);   box_win = NULL; }
+			if (ptclscr_win) { delwin(ptclscr_win); ptclscr_win = NULL; }
+
+			resizeterm(ncurses_term_y, ncurses_term_x);
+			clear();
+			clearok(curscr, TRUE);
+
+			ptclscr_win = newwin(LINES, COLS, 0, 0);
+			if ((ptclscr_win != NULL) && (build_ncurses_layout() == 1))
+				return 1;
+
+			/// terminal too small: show a hint instead of a corrupted screen
+			if (ptclscr_win) { delwin(ptclscr_win); ptclscr_win = NULL; }
+			clear();
+			mvprintw(0, 0, _("Terminal size too small, please enlarge it to at least %d columns x %d rows."), PTCL_MIN_TERM_X, PTCL_MIN_TERM_Y);
+			refresh();
+			return 0;
+		}
+	}
+
+	return (p_win != NULL);
 #endif
 	return 1;
 }
@@ -882,13 +976,21 @@ void close_ncurses() {
 #ifdef HAVE_LIBNCURSESW
 	sleep(3);
 	attroff(COLOR_PAIR(3));
-	delwin(log_win);
-	delwin(p_win);
-	delwin(bar_win);
-	delwin(box_win);
-	touchwin(ptclscr_win);
+	if (log_win)   { delwin(log_win);   log_win = NULL; }
+	if (p_win)     { delwin(p_win);     p_win = NULL; }
+	if (bar_win)   { delwin(bar_win);   bar_win = NULL; }
+	if (tbar_win)  { delwin(tbar_win);  tbar_win = NULL; }
+	if (box_win)   { delwin(box_win);   box_win = NULL; }
+	if (ptclscr_win) {
+		touchwin(ptclscr_win);
+		delwin(ptclscr_win);
+		ptclscr_win = NULL;
+	}
 	endwin();
-	delscreen (ptclscr);
+	if (ptclscr) {
+		delscreen (ptclscr);
+		ptclscr = NULL;
+	}
 #endif
 }
 
@@ -927,7 +1029,7 @@ void log_mesg(int log_level, int log_exit, int log_stderr, int debug, const char
 		setlocale(LC_ALL, "");
 		bindtextdomain(PACKAGE, LOCALEDIR);
 		textdomain(PACKAGE);
-		if ((log_stderr) && (log_level <= debug)) {
+		if ((log_win) && (log_stderr) && (log_level <= debug)) {
 			if (log_exit)
 				wattron(log_win, A_STANDOUT);
 
