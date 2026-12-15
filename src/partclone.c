@@ -963,6 +963,8 @@ int open_ncurses() {
  * window layout when it changed, so the progress view is redrawn after
  * the terminal is shrunk and expanded again (#199).
  * return 1 when the layout is usable, 0 when the terminal is too small.
+ * caller must hold ncurses_lock (the progress thread may rebuild the
+ * windows while the main thread writes log messages).
  */
 int check_ncurses_resize() {
 #ifdef HAVE_LIBNCURSESW
@@ -2183,8 +2185,12 @@ int io_all(int *fd, char *buf, unsigned long long count, int do_write, cmd_opt* 
 			i = read(*fd, buf, count);
                 }
 		if (i < 0) {
-			log_mesg(1, 0, 1, debug, "%s: errno = %i(%s)\n",__func__, errno, strerror(errno));
-			if (errno != EAGAIN && errno != EINTR) {
+			/// log_mesg() performs I/O (logfile, ncurses) and may
+			/// overwrite errno, so keep the original error code
+			int io_errno = errno;
+
+			log_mesg(1, 0, 1, debug, "%s: errno = %i(%s)\n",__func__, io_errno, strerror(io_errno));
+			if (io_errno != EAGAIN && io_errno != EINTR) {
 				return -1;
 			}
 		} else if (i == 0) {
