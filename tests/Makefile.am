@@ -84,6 +84,7 @@ endif
 if ENABLE_FEATURE_TEST
 if ENABLE_NCURSESW
 TESTS += ncursesw.test
+TESTS += ncurses_resize.test
 endif
 if ENABLE_EXTFS
 TESTS += jsonprogress.test
@@ -99,6 +100,6 @@ TESTS += domain.test
 TESTS += checksum.test
 endif
 
-EXTRA_DIST = fat_source_change.c
+EXTRA_DIST = fat_source_change.c ncurses_resize.c
 CLEANFILES = floppy*
 MAINTAINERCLEANFILES = Makefile.in
