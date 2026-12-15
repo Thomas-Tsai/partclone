@@ -26,6 +26,7 @@
 #include <sys/statvfs.h>
 #include <sys/ioctl.h>
 #include <sys/mount.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdint.h>
@@ -73,6 +74,13 @@ SCREEN *ptclscr;
 int log_y_line = 0;
 int ncurses_term_y = 0;
 int ncurses_term_x = 0;
+/// serialises all ncurses window access between the main thread
+/// (log_mesg) and the progress thread (thread_update_pui -> update_pui
+/// -> Ncurses_progress_update, which also rebuilds the layout on
+/// terminal resize).  open_ncurses() runs before the progress thread
+/// exists and takes no lock.  Must not be held when calling log_mesg()
+/// or close_ncurses().
+pthread_mutex_t ncurses_lock = PTHREAD_MUTEX_INITIALIZER;
 /// log history kept across terminal resizes, replayed into log_win
 #define PTCL_LOG_HIST_SIZE 4096
 static char ncurses_log_hist[PTCL_LOG_HIST_SIZE];
@@ -1018,6 +1026,7 @@ int check_ncurses_resize() {
 void close_ncurses() {
 #ifdef HAVE_LIBNCURSESW
 	sleep(3);
+	pthread_mutex_lock(&ncurses_lock);
 	attroff(COLOR_PAIR(3));
 	if (log_win)   { delwin(log_win);   log_win = NULL; }
 	if (p_win)     { delwin(p_win);     p_win = NULL; }
@@ -1034,6 +1043,7 @@ void close_ncurses() {
 		delscreen (ptclscr);
 		ptclscr = NULL;
 	}
+	pthread_mutex_unlock(&ncurses_lock);
 #endif
 }
 
@@ -1073,6 +1083,7 @@ void log_mesg(int log_level, int log_exit, int log_stderr, int debug, const char
 		bindtextdomain(PACKAGE, LOCALEDIR);
 		textdomain(PACKAGE);
 		if ((log_stderr) && (log_level <= debug)) {
+			pthread_mutex_lock(&ncurses_lock);
 			/// keep the message for replay after a terminal resize,
 			/// also while the layout is unavailable (terminal too small)
 			ncurses_log_hist_append(tmp_str);
@@ -1089,6 +1100,7 @@ void log_mesg(int log_level, int log_exit, int log_stderr, int debug, const char
 				wrefresh(log_win);
 				log_y_line++;
 			}
+			pthread_mutex_unlock(&ncurses_lock);
 		}
 #endif
 	} else {
