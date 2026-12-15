@@ -73,6 +73,11 @@ SCREEN *ptclscr;
 int log_y_line = 0;
 int ncurses_term_y = 0;
 int ncurses_term_x = 0;
+/// log history kept across terminal resizes, replayed into log_win
+#define PTCL_LOG_HIST_SIZE 4096
+static char ncurses_log_hist[PTCL_LOG_HIST_SIZE];
+static size_t ncurses_log_hist_len = 0;
+static int ncurses_log_hist_aligned = 1;
 /// layout constants for the ncurses windows
 #define PTCL_LOG_LINE   12
 #define PTCL_LOG_ROW    60
@@ -779,6 +784,27 @@ unsigned long long cnv_blocks_to_bytes(unsigned long long block_offset, unsigned
  * check_ncurses_resize	- rebuild windows when terminal size changed
  */
 #ifdef HAVE_LIBNCURSESW
+/// record a log message so it can be replayed after a terminal resize
+static void ncurses_log_hist_append(const char *str) {
+	size_t len = strlen(str);
+
+	if (len >= PTCL_LOG_HIST_SIZE) {
+		str += len - (PTCL_LOG_HIST_SIZE - 1);
+		len = PTCL_LOG_HIST_SIZE - 1;
+		ncurses_log_hist_aligned = 0;
+	}
+	if (ncurses_log_hist_len + len > PTCL_LOG_HIST_SIZE - 1) {
+		size_t drop = ncurses_log_hist_len + len - (PTCL_LOG_HIST_SIZE - 1);
+
+		memmove(ncurses_log_hist, ncurses_log_hist + drop, ncurses_log_hist_len - drop);
+		ncurses_log_hist_len -= drop;
+		ncurses_log_hist_aligned = 0;
+	}
+	memcpy(ncurses_log_hist + ncurses_log_hist_len, str, len);
+	ncurses_log_hist_len += len;
+	ncurses_log_hist[ncurses_log_hist_len] = '\0';
+}
+
 static int build_ncurses_layout() {
 	int terminal_x = 0;
 	int terminal_y = 0;
@@ -855,6 +881,21 @@ static int build_ncurses_layout() {
 		return 0;
 
 	refresh();
+
+	/// replay the log history so messages survive a terminal resize
+	if (ncurses_log_hist_len > 0) {
+		const char *replay = ncurses_log_hist;
+
+		if (!ncurses_log_hist_aligned) {
+			const char *nl = strchr(replay, '\n');
+			if (nl != NULL)
+				replay = nl + 1;
+		}
+		if (*replay != '\0') {
+			wprintw(log_win, "%s", replay);
+			wrefresh(log_win);
+		}
+	}
 
 	return 1;
 }
@@ -1029,18 +1070,23 @@ void log_mesg(int log_level, int log_exit, int log_stderr, int debug, const char
 		setlocale(LC_ALL, "");
 		bindtextdomain(PACKAGE, LOCALEDIR);
 		textdomain(PACKAGE);
-		if ((log_win) && (log_stderr) && (log_level <= debug)) {
-			if (log_exit)
-				wattron(log_win, A_STANDOUT);
+		if ((log_stderr) && (log_level <= debug)) {
+			/// keep the message for replay after a terminal resize,
+			/// also while the layout is unavailable (terminal too small)
+			ncurses_log_hist_append(tmp_str);
+			if (log_win) {
+				if (log_exit)
+					wattron(log_win, A_STANDOUT);
 
-			wprintw(log_win, "%s", tmp_str);
+				wprintw(log_win, "%s", tmp_str);
 
-			if (log_exit) {
-				wattroff(log_win, A_STANDOUT);
-				sleep(3);
+				if (log_exit) {
+					wattroff(log_win, A_STANDOUT);
+					sleep(3);
+				}
+				wrefresh(log_win);
+				log_y_line++;
 			}
-			wrefresh(log_win);
-			log_y_line++;
 		}
 #endif
 	} else {

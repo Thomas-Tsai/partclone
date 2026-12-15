@@ -13,6 +13,7 @@
  *   2. 100x25: wait for a full repaint at the smaller valid size
  *   3. 100x12: wait for the "Terminal size too small" hint
  *   4. 100x30: wait for the progress UI again (issue #199 scenario)
+ *              and for the replayed log history ("Starting to clone")
  *
  * Returns 0 when every phase is seen, 1 otherwise.
  */
@@ -277,8 +278,8 @@ int main(int argc, char **argv)
             }
             break;
         case 3:
-            if (find_from("Data Block Process", mark)) {
-                printf("phase 4/4: progress UI rebuilt after resize\n");
+            if (find_from("Data Block Process", mark) && find_from("Starting to clone", mark)) {
+                printf("phase 4/4: progress UI and log history rebuilt after resize\n");
                 fflush(stdout);
                 kill_child();
                 printf("PASS: ncurses progress UI rebuilt on terminal resize\n");
