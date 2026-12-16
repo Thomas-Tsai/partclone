@@ -1,0 +1,122 @@
+#!/bin/bash
+# Regression test for GitHub issue #161.
+#
+# partclone.xfs computed `agno * sb_agblocks` in 32-bit arithmetic, so on
+# filesystems whose allocation groups start beyond 2^32 blocks (> 16TiB with
+# 4KiB blocks) the free-space records wrapped around and corrupted the
+# bitmap.  Fixed by casting agno to unsigned long long in addtohist().
+#
+# This test formats an XFS whose final AG is guaranteed to start beyond the
+# 2^32-block boundary and checks that:
+#   1. the bitmap-derived used-block count matches the superblock count
+#      (the pre-fix code inflated it by hundreds of millions of blocks), and
+#   2. the restored filesystem passes xfs_repair -n.
+#
+# The filesystem lives in a sparse file, so actual disk usage stays around
+# 1GB (mostly the ~671MB bitmap stored in the image); the run needs about
+# 1.5GB of RAM and takes roughly a minute.  No root required.
+#
+# ext4 cannot host files larger than 16TiB, so the sparse image is placed on
+# the first filesystem that supports it (tmpfs such as /dev/shm or /tmp).
+# The test is skipped (exit 77) when no such filesystem is available; set
+# XFS_BIGFS_TMP to force a scratch directory.
+set -e
+
+. "$(dirname "$0")"/_common
+
+ptlfs=$(_ptlname xfs)
+mkfs=$(_findmkfs xfs)
+xfs_repair=$(which xfs_repair 2>/dev/null) || {
+    echo "can't find xfs_repair"
+    exit 1
+}
+
+block_size=4096
+
+# 20TiB by default: comfortably past the 2^32-block (16TiB) boundary.
+size_str=${XFS_BIGFS_SIZE:-20T}
+size_bytes=$(_convert_to_bytes "$size_str")
+blocks=$((size_bytes / block_size))
+
+# The geometry needs the last AG's base block, (agcount-1)*agsize, to stay
+# beyond 2^32.  With mkfs distributing blocks evenly that means
+# agsize <= blocks - 2^32, while the on-disk format limits agsize to
+# 2^28-1 blocks.  Require 18TiB so the margin survives mkfs rounding.
+if [ "$blocks" -lt $((18 * 1024 * 1024 * 1024 * 1024 / block_size)) ]; then
+    echo "XFS_BIGFS_SIZE=$size_str is too small, need at least 18T"
+    exit 1
+fi
+agsize_cap=$((blocks - 4294967296))
+if [ $agsize_cap -gt 268435455 ]; then
+    agsize_cap=268435455
+fi
+agcount=$(((blocks + agsize_cap - 1) / agsize_cap))
+# exact multiples can land one block over the AG size limit; add an AG then
+agsize=$(((blocks + agcount - 1) / agcount))
+if [ $agsize -gt 268435455 ]; then
+    agcount=$((agcount + 1))
+fi
+
+# Find a filesystem able to hold a >16TiB sparse file.
+workdir=""
+for dir in ${XFS_BIGFS_TMP:-} ${TMPDIR:-} /dev/shm /tmp; do
+    [ -d "$dir" ] || continue
+    probe="$dir/xfs_bigfs_probe.$$"
+    if truncate -s 18T "$probe" 2>/dev/null; then
+        rm -f "$probe"
+        workdir=$dir
+        break
+    fi
+    rm -f "$probe"
+done
+if [ -z "$workdir" ]; then
+    echo "skip: no filesystem supports >16TiB sparse files (tmpfs needed)"
+    exit 77
+fi
+
+raw="$workdir/$$_xfs_bigfs.raw"
+img="$workdir/$$_xfs_bigfs.img"
+raw_restore="$workdir/$$_xfs_bigfs_restore.raw"
+logfile="$workdir/$$_xfs_bigfs.log"
+
+cleanup(){
+    rm -f $raw $img $raw_restore $logfile
+}
+trap cleanup EXIT
+
+echo "create sparse file $raw on $workdir ($size_str, agcount=$agcount)"
+[ -f $raw ] && rm -f $raw
+truncate -s $size_bytes $raw
+
+echo "format $raw as xfs (4K blocks)"
+$mkfs -f -b size=$block_size -d agcount=$agcount -l size=64m $raw
+
+echo "clone $raw to $img"
+[ -f $img ] && rm -f $img
+$ptlfs -d -c -s $raw -O $img -F -L $logfile
+
+# The bitmap-derived used-block count must match the superblock count.
+used=$(sed -n 's/.*used block= \([0-9]*\).*/\1/p' $logfile | tail -1)
+bused=$(sed -n 's/.*bused = \([0-9]*\).*/\1/p' $logfile | tail -1)
+echo "superblock used blocks: $used, bitmap used blocks: $bused"
+if [ -z "$used" ] || [ -z "$bused" ]; then
+    echo "FAIL: could not parse used/bused counts from $logfile"
+    exit 1
+fi
+if [ "$used" != "$bused" ]; then
+    echo "FAIL: bitmap used-block count ($bused) != superblock count ($used)"
+    exit 1
+fi
+
+echo "restore $img to $raw_restore"
+truncate -s $size_bytes $raw_restore
+$ptlrestore -s $img -O $raw_restore -C -F -L $logfile
+
+echo "check restored filesystem with xfs_repair -n"
+if ! $xfs_repair -n $raw_restore >/dev/null 2>&1; then
+    echo "FAIL: xfs_repair reported errors on the restored filesystem"
+    $xfs_repair -n $raw_restore || true
+    exit 1
+fi
+
+echo "xfs big filesystem test ok"
