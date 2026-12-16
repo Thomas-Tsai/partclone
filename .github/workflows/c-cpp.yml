@@ -21,13 +21,13 @@ jobs:
           sudo apt-get update
           sudo apt-get build-dep partclone
           sudo apt-get install build-essential autoconf automake autotools-dev libtool libtool-bin gettext intltool pkg-config
-          sudo apt-get install ntfs-3g f2fs-tools hfsprogs exfatprogs gddrescue libxxhash-dev libisal-dev liburcu-dev btrfs-progs liblz4-dev libzfslinux-dev libudev-dev libtirpc-dev
+          sudo apt-get install ntfs-3g f2fs-tools hfsprogs exfatprogs gddrescue libxxhash-dev libisal-dev liburcu-dev btrfs-progs liblz4-dev libzfslinux-dev libudev-dev libtirpc-dev libncurses-dev
           sudo apt-get install reiserfsprogs || echo "::warning::reiserfsprogs not available; reiserfs test will be skipped"
           sudo apt-get install reiser4progs || echo "::warning::reiser4progs not available; reiser4 test will be skipped"
     - name: automake
       run: ./autogen
     - name: configure
-      run: ./configure --enable-fs-test --enable-feature-test --enable-extfs --enable-ntfs --enable-fat --enable-exfat --enable-hfsp --enable-apfs --enable-btrfs --enable-minix --enable-f2fs --enable-reiserfs --enable-reiser4 --enable-xfs --enable-xxhash --enable-isal --enable-zfs --enable-openzfs
+      run: ./configure --enable-fs-test --enable-feature-test --enable-extfs --enable-ntfs --enable-fat --enable-exfat --enable-hfsp --enable-apfs --enable-btrfs --enable-minix --enable-f2fs --enable-reiserfs --enable-reiser4 --enable-xfs --enable-xxhash --enable-isal --enable-zfs --enable-openzfs --enable-ncursesw
     - name: make
       run: make
     - name: makeTest
@@ -96,13 +96,13 @@ jobs:
           sudo apt-get update
           sudo apt-get build-dep partclone
           sudo apt-get install build-essential autoconf automake autotools-dev libtool libtool-bin gettext intltool pkg-config
-          sudo apt-get install ntfs-3g f2fs-tools hfsprogs exfatprogs gddrescue libisal-dev liburcu-dev btrfs-progs liblz4-dev libzfslinux-dev libudev-dev libtirpc-dev
+          sudo apt-get install ntfs-3g f2fs-tools hfsprogs exfatprogs gddrescue libisal-dev liburcu-dev btrfs-progs liblz4-dev libzfslinux-dev libudev-dev libtirpc-dev libncurses-dev
           sudo apt-get install reiserfsprogs || echo "::warning::reiserfsprogs not available; reiserfs test will be skipped"
           sudo apt-get install reiser4progs || echo "::warning::reiser4progs not available; reiser4 test will be skipped"
     - name: automake
       run: ./autogen
     - name: configure
-      run: ./configure --disable-xxhash --enable-fs-test --enable-feature-test --enable-extfs --enable-ntfs --enable-fat --enable-exfat --enable-hfsp --enable-apfs --enable-btrfs --enable-minix --enable-f2fs --enable-reiserfs --enable-reiser4 --enable-xfs --enable-isal --enable-zfs --enable-openzfs
+      run: ./configure --disable-xxhash --enable-fs-test --enable-feature-test --enable-extfs --enable-ntfs --enable-fat --enable-exfat --enable-hfsp --enable-apfs --enable-btrfs --enable-minix --enable-f2fs --enable-reiserfs --enable-reiser4 --enable-xfs --enable-isal --enable-zfs --enable-openzfs --enable-ncursesw
     - name: make
       run: make
     - name: makeTest

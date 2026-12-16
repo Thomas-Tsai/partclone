@@ -1,0 +1,33 @@
+#!/bin/bash
+# ncurses resize test (#199): the ncurses progress UI must be rebuilt
+# when the terminal is shrunk and expanded again.
+#
+# The test runs partclone.dd on a pseudo terminal (see ncurses_resize.c),
+# resizes the terminal in several steps and verifies the screen output
+# after each step.
+
+set -e
+
+srcdir=${srcdir:-$(dirname "$0")}
+
+[ -x ../src/partclone.dd ] || { echo "../src/partclone.dd not found, skip"; exit 77; }
+[ -n "$(command -v ${CC:-cc})" ] || { echo "C compiler not found, skip"; exit 77; }
+[ -n "$(command -v ldd)" ] || { echo "ldd not found, skip"; exit 77; }
+ldd ../src/partclone.dd 2>/dev/null | grep -q ncursesw || { echo "partclone.dd not linked against ncursesw, skip"; exit 77; }
+infocmp xterm >/dev/null 2>&1 || { echo "terminfo for xterm not found, skip"; exit 77; }
+
+cc=${CC:-cc}
+testdir=$(mktemp -d "${TMPDIR:-/tmp}/partclone-ncurses-resize.XXXXXX")
+trap 'rm -rf "$testdir"' EXIT
+
+# sparse source: the clone is throttled by the test harness through a
+# fifo, so it keeps running for the whole test without disk usage
+truncate -s 16G "$testdir/src.raw"
+mkfifo "$testdir/out.fifo"
+
+"$cc" -O2 -Wall -Wextra -o "$testdir/ncurses_resize" "$srcdir/ncurses_resize.c"
+
+"$testdir/ncurses_resize" ../src/partclone.dd "$testdir/src.raw" \
+    "$testdir/out.fifo" "$testdir/pc.log"
+
+echo "ncurses resize test ok"

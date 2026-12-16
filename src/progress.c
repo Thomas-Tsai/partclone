@@ -27,9 +27,11 @@
 
 #ifdef HAVE_LIBNCURSESW
 #include <ncurses.h>
+#include <pthread.h>
 extern WINDOW *p_win;
 extern WINDOW *bar_win;
 extern WINDOW *tbar_win;
+extern pthread_mutex_t ncurses_lock;
 int color_support = 1;
 int BUFSIZE = 50;
 #endif
@@ -289,6 +291,17 @@ extern void Ncurses_progress_update(struct progress_bar *prog, unsigned long lon
     memset(&prog_stat, 0, sizeof(prog_stat_t));
     progress_calculate_stat(prog, copied, current, done, &prog_stat);
 
+    /// the layout check and all drawing must be serialised against
+    /// log_mesg() on the main thread: thread_update_pui() calls this
+    /// from a separate thread while the data loop logs messages
+    pthread_mutex_lock(&ncurses_lock);
+
+    /// rebuild the window layout when the terminal size changed (#199)
+    if (check_ncurses_resize() == 0) {
+        pthread_mutex_unlock(&ncurses_lock);
+        return;
+    }
+
     /// set bar color
     init_pair(4, COLOR_RED, COLOR_RED);
     init_pair(5, COLOR_WHITE, COLOR_BLUE);
@@ -333,6 +346,7 @@ extern void Ncurses_progress_update(struct progress_bar *prog, unsigned long lon
 	wrefresh(p_win);
         wrefresh(bar_win);
         wrefresh(tbar_win);
+        pthread_mutex_unlock(&ncurses_lock);
     } else {
         mvwprintw(p_win, 0, 0, _("Total Time: %s Remaining: %s "), prog_stat.Eformated, prog_stat.Rformated);
 	if((prog->flag == IO) || (prog->flag == NO_BLOCK_DETAIL))
@@ -360,8 +374,9 @@ extern void Ncurses_progress_update(struct progress_bar *prog, unsigned long lon
         wrefresh(bar_win);
         wrefresh(tbar_win);
         refresh();
+        pthread_mutex_unlock(&ncurses_lock);
         log_mesg(1, 0, 0, PUI_DEBUG, "Total Time: %s, Ave. Rate: %6.2f%s/%s, %s\n", prog_stat.Eformated, prog_stat.speed, prog_stat.speed_unit, prog->time_unit, "100.00% completed!");
-	sleep(1);
+        sleep(1);
     }
 
 #endif

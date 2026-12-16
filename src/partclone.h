@@ -287,9 +287,11 @@ extern void parse_options(int argc, char **argv, cmd_opt* opt);
  * Ncurses Text User Interface
  * open_ncurses		- open text window
  * close_ncurses	- close text window
+ * check_ncurses_resize	- rebuild windows when terminal size changed
  */
 extern int open_ncurses();
 extern void close_ncurses();
+extern int check_ncurses_resize();
 
 /**
  * debug message
