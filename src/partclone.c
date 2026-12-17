@@ -1138,6 +1138,18 @@ void load_image_desc_v1(file_system_info* fs_info, image_options* img_opt,
 	fs_info->totalblock  = fs_info_v1.totalblock;
 	fs_info->usedblocks  = fs_info_v1.usedblocks;
 
+	/* A valid image always describes at least one block: every supported
+	 * filesystem keeps its superblock/metadata used, and raw (dd) images
+	 * mark all blocks used. Zero-block headers only come from broken or
+	 * forced runs and make restore a silent no-op and chkimg hang. */
+	if (fs_info->totalblock == 0) {
+		log_mesg(0, 1, 1, opt->debug, "Invalid image v1: totalblock is zero.\n");
+	}
+
+	if (fs_info->usedblocks == 0) {
+		log_mesg(0, 1, 1, opt->debug, "Invalid image v1: usedblocks is zero.\n");
+	}
+
 	/* Validate totalblock to prevent BITS_TO_BYTES overflow */
 	if (fs_info->totalblock > ULLONG_MAX - 7) {
 		log_mesg(0, 1, 1, opt->debug,
@@ -1199,6 +1211,18 @@ void load_image_desc_v2(file_system_info* fs_info, image_options* img_opt,
 		log_mesg(0, 1, 1, opt->debug, "Invalid image: block_size (%u) is invalid or too large.\n", fs_info->block_size);
 	}
 	memcpy(img_opt, &img_opt_v2, sizeof(image_options_v2));
+
+	/* A valid image always describes at least one block: every supported
+	 * filesystem keeps its superblock/metadata used, and raw (dd) images
+	 * mark all blocks used. Zero-block headers only come from broken or
+	 * forced runs and make restore a silent no-op and chkimg hang. */
+	if (fs_info->totalblock == 0) {
+		log_mesg(0, 1, 1, opt->debug, "Invalid image: totalblock is zero.\n");
+	}
+
+	if (fs_info->usedblocks == 0) {
+		log_mesg(0, 1, 1, opt->debug, "Invalid image: usedblocks is zero.\n");
+	}
 
 	if (fs_info->usedblocks > fs_info->totalblock) {
 		log_mesg(0, 1, 1, opt->debug, "Invalid image: usedblocks (%llu) is larger than totalblock (%llu).\n", fs_info->usedblocks, fs_info->totalblock);

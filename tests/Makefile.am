@@ -1,5 +1,6 @@
 AUTOMAKE_OPTIONS = serial-tests
 TESTS =  dd.test
+TESTS += zero_size.test
 
 if ENABLE_FS_TEST
 if ENABLE_EXTFS

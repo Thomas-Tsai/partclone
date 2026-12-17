@@ -19,8 +19,8 @@ RESTORE_BIN="../src/partclone.restore"
 LOG_FILE="/tmp/partclone_test.log"
 
 # Define the types of vulnerabilities to test for each image version
-POC_TYPES_V2=("invalid_block_size" "invalid_usedblocks" "inconsistent_device_size" "small_file" "large_totalblock")
-POC_TYPES_V1=("invalid_block_size" "invalid_usedblocks" "inconsistent_device_size" "large_totalblock")
+POC_TYPES_V2=("invalid_block_size" "invalid_usedblocks" "inconsistent_device_size" "small_file" "large_totalblock" "zero_totalblock" "zero_usedblocks")
+POC_TYPES_V1=("invalid_block_size" "invalid_usedblocks" "inconsistent_device_size" "large_totalblock" "zero_totalblock" "zero_usedblocks")
 
 
 # --- Helper Functions for Colored Output ---
@@ -93,11 +93,13 @@ for poc_type in "${POC_TYPES_V2[@]}"; do
     # Check for the specific, expected error message for each test case
     expected_error=""
     case ${poc_type} in
-        "invalid_block_size")       expected_error="block_size .* is too large";;
+        "invalid_block_size")       expected_error="block_size .* is invalid or too large";;
         "invalid_usedblocks")       expected_error="usedblocks .* is larger than totalblock";;
         "inconsistent_device_size") expected_error="calculated filesystem size is larger than device size";;
         "small_file")               expected_error="declared bitmap size .* is larger than remaining file size";;
         "large_totalblock")         expected_error="totalblock .* exceeds signed long long max value";;
+        "zero_totalblock")          expected_error="totalblock is zero";;
+        "zero_usedblocks")          expected_error="usedblocks is zero";;
     esac
 
     if ! grep -q "${expected_error}" "${LOG_FILE}"; then
@@ -136,6 +138,8 @@ for poc_type in "${POC_TYPES_V1[@]}"; do
         "invalid_usedblocks")       expected_error="usedblocks .* is larger than totalblock";;
         "inconsistent_device_size") expected_error="calculated filesystem size is larger than device size";;
         "large_totalblock")         expected_error="totalblock value .* would cause integer overflow";;
+        "zero_totalblock")          expected_error="totalblock is zero";;
+        "zero_usedblocks")          expected_error="usedblocks is zero";;
     esac
     
     if ! grep -q "${expected_error}" "${LOG_FILE}"; then
