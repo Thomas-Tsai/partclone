@@ -42,6 +42,7 @@ endif
 
 if ENABLE_XFS
 TESTS += xfs.test
+TESTS += xfs_bigfs.test
 endif
 
 if ENABLE_EXFAT

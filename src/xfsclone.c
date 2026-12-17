@@ -210,6 +210,7 @@ scan_freelist(
 	if (be32_to_cpu(agf->agf_flfirst) >= xfs_agfl_size(mp) ||
 	    be32_to_cpu(agf->agf_fllast) >= xfs_agfl_size(mp)) {
 		log_mesg(0, 0, 0, fs_opt.debug, "%s: agf %d freelist blocks bad, skipping freelist scan\n", __FILE__, i);
+		libxfs_buf_relse(bp);
 		return;
 	}
 
@@ -221,6 +222,7 @@ scan_freelist(
 		if (++i == xfs_agfl_size(mp))
 			i = 0;
 	}
+	libxfs_buf_relse(bp);
 }
 
 
