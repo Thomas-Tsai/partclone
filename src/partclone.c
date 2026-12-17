@@ -102,6 +102,7 @@ static int ncurses_log_hist_aligned = 1;
 #define OPT_PROG_SEC 1004
 #define OPT_JSON_STATUS 1005
 #define OPT_JSON_FRESH 1006
+#define OPT_USE_BACKUP_BOOT 1007
 //
 //enum {
 //	OPT_OFFSET_DOMAIN = 1000
@@ -295,6 +296,8 @@ void usage(void) {
 #endif
 #ifndef CHKIMG
 		"    -I,  --ignore_fschk     Ignore filesystem check\n"
+		"         --use-backup-boot  Use the backup boot sector when the primary\n"
+		"                            one is damaged (ntfs, exfat, fat32)\n"
                 "         --write-direct-io  Writing data to TARGET partition without cache\n"
                 "         --read-direct-io   Reading data from SOURCE partition without cache\n"
 #endif
@@ -434,6 +437,7 @@ void parse_options(int argc, char **argv, cmd_opt* opt) {
 		{ "restore_raw_file",	no_argument,		NULL,   'W' },
 		{ "skip_write_error",	no_argument,		NULL,   'w' },
 		{ "ignore_fschk",	no_argument,		NULL,   'I' },
+		{ "use-backup-boot",	no_argument,		NULL,   OPT_USE_BACKUP_BOOT },
 		{ "quiet",		no_argument,		NULL,   'q' },
 		{ "offset",		required_argument,	NULL,   'E' },
 		{ "btfiles",		no_argument,		NULL,   'T' },
@@ -627,6 +631,9 @@ void parse_options(int argc, char **argv, cmd_opt* opt) {
 				break;
 			case 'I':
 				opt->ignore_fschk++;
+				break;
+			case OPT_USE_BACKUP_BOOT:
+				opt->use_backup_boot = 1;
 				break;
 			case 'q':
 				opt->quiet = 1;

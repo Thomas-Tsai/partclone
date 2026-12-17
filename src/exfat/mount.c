@@ -106,12 +106,12 @@ static void parse_options(struct exfat* ef, const char* options)
 }
 
 static bool verify_vbr_checksum(struct exfat_dev* dev, void* sector,
-		off_t sector_size)
+		off_t sector_size, off_t boot_offset)
 {
 	uint32_t vbr_checksum;
 	int i;
 
-	if (exfat_pread(dev, sector, sector_size, 0) < 0)
+	if (exfat_pread(dev, sector, sector_size, boot_offset) < 0)
 	{
 		exfat_error("failed to read boot sector");
 		return false;
@@ -119,7 +119,8 @@ static bool verify_vbr_checksum(struct exfat_dev* dev, void* sector,
 	vbr_checksum = exfat_vbr_start_checksum(sector, sector_size);
 	for (i = 1; i < 11; i++)
 	{
-		if (exfat_pread(dev, sector, sector_size, i * sector_size) < 0)
+		if (exfat_pread(dev, sector, sector_size,
+				boot_offset + i * sector_size) < 0)
 		{
 			exfat_error("failed to read VBR sector");
 			return false;
@@ -127,7 +128,8 @@ static bool verify_vbr_checksum(struct exfat_dev* dev, void* sector,
 		vbr_checksum = exfat_vbr_add_checksum(sector, sector_size,
 				vbr_checksum);
 	}
-	if (exfat_pread(dev, sector, sector_size, i * sector_size) < 0)
+	if (exfat_pread(dev, sector, sector_size,
+			boot_offset + i * sector_size) < 0)
 	{
 		exfat_error("failed to read VBR checksum sector");
 		return false;
@@ -165,7 +167,16 @@ static int prepare_super_block(const struct exfat* ef)
 	return commit_super_block(ef);
 }
 
+static int exfat_mount_region(struct exfat* ef, const char* spec,
+		const char* options, off_t boot_offset);
+
 int exfat_mount(struct exfat* ef, const char* spec, const char* options)
+{
+	return exfat_mount_region(ef, spec, options, 0);
+}
+
+static int exfat_mount_region(struct exfat* ef, const char* spec,
+		const char* options, off_t boot_offset)
 {
 	int rc;
 	enum exfat_mode mode;
@@ -201,7 +212,8 @@ int exfat_mount(struct exfat* ef, const char* spec, const char* options)
 	}
 	memset(ef->sb, 0, sizeof(struct exfat_super_block));
 
-	if (exfat_pread(ef->dev, ef->sb, sizeof(struct exfat_super_block), 0) < 0)
+	if (exfat_pread(ef->dev, ef->sb, sizeof(struct exfat_super_block),
+			boot_offset) < 0)
 	{
 		exfat_close(ef->dev);
 		free(ef->sb);
@@ -241,7 +253,8 @@ int exfat_mount(struct exfat* ef, const char* spec, const char* options)
 		return -ENOMEM;
 	}
 	/* use zero_cluster as a temporary buffer for VBR checksum verification */
-	if (!verify_vbr_checksum(ef->dev, ef->zero_cluster, SECTOR_SIZE(*ef->sb)))
+	if (!verify_vbr_checksum(ef->dev, ef->zero_cluster, SECTOR_SIZE(*ef->sb),
+			boot_offset))
 	{
 		free(ef->zero_cluster);
 		exfat_close(ef->dev);
@@ -376,4 +389,42 @@ void exfat_unmount(struct exfat* ef)
 	ef->sb = NULL;
 	free(ef->upcase);
 	ef->upcase = NULL;
+}
+
+/* ------------------------------------------------------------------ */
+/* partclone extensions (see src/exfat/readme.md)                     */
+/* ------------------------------------------------------------------ */
+
+/* The backup boot region starts at sector 12 of the boot region's own
+   sector size (the main boot region spans sectors 0-11). */
+#define EXFAT_BACKUP_BOOT_SECTOR 12
+
+/**
+ * exfat_mount_use_backup - mount read-only through the backup boot region
+ *
+ * Used by partclone's --use-backup-boot to access volumes whose main boot
+ * region is damaged. The byte offset of the backup depends on the sector
+ * size, which only a valid boot sector declares, so try every sector size
+ * allowed by the exFAT specification; a candidate at a wrong offset fails
+ * the ordinary OEM name and VBR checksum validation. Every attempt is a
+ * complete, self-cleaning exfat_mount_region() run.
+ *
+ * Returns 0 on success, -EIO when no usable backup boot region was found.
+ */
+int exfat_mount_use_backup(struct exfat* ef, const char* spec,
+		const char* options)
+{
+	static const int sector_bits_candidates[] = { 9, 10, 11, 12 };
+	size_t i;
+
+	for (i = 0; i < sizeof(sector_bits_candidates)
+			/ sizeof(sector_bits_candidates[0]); i++)
+	{
+		off_t offset = (off_t)EXFAT_BACKUP_BOOT_SECTOR
+				<< sector_bits_candidates[i];
+
+		if (exfat_mount_region(ef, spec, options, offset) == 0)
+			return 0;
+	}
+	return -EIO;
 }

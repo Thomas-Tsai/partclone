@@ -1,0 +1,103 @@
+#!/bin/bash
+# --use-backup-boot tests (github issue #150)
+#
+# When the primary boot sector is damaged, --use-backup-boot must open the
+# filesystem through its backup copy (NTFS: last sector of the volume,
+# exFAT: backup boot region at sector 12, FAT32: sector 6) and produce the
+# exact same used-block map as the healthy volume. FAT12/16 have no backup
+# boot sector, so --use-backup-boot must fail on them.
+#
+# This test needs no root and no loop mount.
+
+set -e
+
+. "$(dirname "$0")"/_common
+
+img_size=$((64*1024*1024))
+tested=0
+
+# damage_sectors IMAGE SECTOR...
+# Overwrite whole 512-byte sectors with 0xff, a pattern no supported boot
+# sector validation can pass.
+damage_sectors() {
+    local image=$1 sector
+    shift
+    for sector in "$@"; do
+        head -c 512 /dev/zero | tr '\000' '\377' |
+            dd of="$image" bs=512 seek=$sector count=1 conv=notrunc status=none
+    done
+}
+
+# run_fs FS MKFS "MKFS_OPTS" BACKUP_SECTOR...
+run_fs() {
+    local fs=$1 mkfs=$2 mkfs_opts=$3
+    shift 3
+    local backup_sectors="$*"
+    local ptlfs
+
+    command -v "$mkfs" >/dev/null || { echo "$mkfs not found, skip $fs"; return 0; }
+    ptlfs=$(_ptlname "$fs")
+    tested=1
+
+    echo -e "\n== $fs: format a $img_size bytes image"
+    rm -f "$raw" domain.base domain.damaged domain.backup domain.bothbad
+    dd if=/dev/zero of="$raw" bs=$img_size count=1 status=none
+    $mkfs $mkfs_opts "$raw" >/dev/null
+
+    echo "== $fs: baseline domain log from the healthy volume"
+    "$ptlfs" -q -D -s "$raw" -O domain.base -F -L "$logfile"
+
+    echo "== $fs: damage the primary boot sector"
+    damage_sectors "$raw" 0
+
+    echo "== $fs: a damaged primary boot sector must fail without the flag"
+    if "$ptlfs" -q -D -s "$raw" -O domain.damaged -F -L "$logfile" \
+            2>/dev/null; then
+        echo "FAIL: $fs opened a damaged boot sector without --use-backup-boot"
+        exit 1
+    fi
+
+    echo "== $fs: --use-backup-boot must reproduce the baseline domain log"
+    "$ptlfs" -q -D -s "$raw" -O domain.backup -F -L "$logfile" \
+        --use-backup-boot
+    cmp domain.base domain.backup
+
+    echo "== $fs: a damaged backup boot sector must fail too"
+    damage_sectors "$raw" $backup_sectors
+    if "$ptlfs" -q -D -s "$raw" -O domain.bothbad -F -L "$logfile" \
+            --use-backup-boot 2>/dev/null; then
+        echo "FAIL: $fs opened through a damaged backup boot sector"
+        exit 1
+    fi
+
+    rm -f domain.base domain.damaged domain.backup domain.bothbad
+    echo "== $fs ok"
+}
+
+#        fs     mkfs        options      backup sector(s)
+run_fs ntfs    mkntfs      "-F -Q"      $((img_size / 512 - 1))
+run_fs exfat   mkfs.exfat  ""           12
+run_fs fat32   mkfs.vfat   "-I -F 32"   6
+
+# FAT12/16 have no backup boot sector: the flag must not pretend to work.
+if command -v mkfs.vfat >/dev/null; then
+    tested=1
+    ptlfs=$(_ptlname fat16)
+    echo -e "\n== fat16: format"
+    rm -f "$raw"
+    dd if=/dev/zero of="$raw" bs=$((32*1024*1024)) count=1 status=none
+    mkfs.vfat -I -F 16 "$raw" >/dev/null
+    echo "== fat16: --use-backup-boot must fail (no backup boot sector)"
+    if "$ptlfs" -q -D -s "$raw" -O domain.fat16 -F -L "$logfile" \
+            --use-backup-boot 2>/dev/null; then
+        echo "FAIL: --use-backup-boot succeeded on FAT16"
+        exit 1
+    fi
+    rm -f domain.fat16
+    echo "== fat16 ok"
+fi
+
+rm -f "$raw" "$img" "$logfile"
+
+[ $tested -ne 0 ] || { echo "no mkfs tool available, skip"; exit 77; }
+echo "use-backup-boot test ok"

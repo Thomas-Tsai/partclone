@@ -34,6 +34,7 @@
 #include <ntfs-3g/volume.h>
 #include <ntfs-3g/bitmap.h>
 #include <ntfs-3g/misc.h>
+#include <ntfs-3g/bootsect.h>
 #else
 #include <ntfs/device.h>
 #include <ntfs/volume.h>
@@ -59,6 +60,142 @@
 #endif
 
 ntfs_volume *ntfs;
+
+#ifdef NTFS3G
+/**
+ * Read-only fallback to the backup NTFS boot sector (issue #150).
+ *
+ * When the primary boot sector is damaged, libntfs-3g refuses to mount
+ * the volume and offers no mount flag to make it use the backup copy kept
+ * in the last 512 bytes of the volume. Work around this by mounting
+ * through a custom ntfs_device that serves the backup boot sector for
+ * reads covering the first sector. The source device is never written.
+ */
+#define NTFS_BS_SIZE 512
+
+static unsigned char ntfs_backup_bs[NTFS_BS_SIZE];
+static int ntfs_backup_bs_active = 0;
+static struct ntfs_device_operations ntfs_bs_redirect_ops;
+
+static int ntfs_boot_sector_is_valid(const unsigned char* bs)
+{
+    return ntfs_boot_sector_is_ntfs((NTFS_BOOT_SECTOR*)bs);
+}
+
+/**
+ * ntfs_load_backup_boot_sector - read the backup boot sector stored in the
+ * last 512 bytes of the device and check it describes an NTFS volume.
+ */
+static int ntfs_load_backup_boot_sector(const char* device)
+{
+    int fd;
+    off_t device_size;
+
+    fd = open(device, O_RDONLY);
+    if (fd < 0)
+        return 0;
+    device_size = lseek(fd, 0, SEEK_END);
+    if (device_size >= (off_t)NTFS_BS_SIZE
+            && pread(fd, ntfs_backup_bs, NTFS_BS_SIZE, device_size - NTFS_BS_SIZE) == NTFS_BS_SIZE
+            && ntfs_boot_sector_is_valid(ntfs_backup_bs)) {
+        close(fd);
+        return 1;
+    }
+    close(fd);
+    return 0;
+}
+
+/**
+ * Serve the bytes of the first sector from the backup boot sector; every
+ * other read goes to the real device untouched.
+ */
+static s64 ntfs_bs_redirect_read(struct ntfs_device *dev, void *buf, s64 count)
+{
+    s64 pos, n, r;
+
+    if (!ntfs_backup_bs_active || count <= 0)
+        return ntfs_device_default_io_ops.read(dev, buf, count);
+
+    pos = ntfs_device_default_io_ops.seek(dev, 0, SEEK_CUR);
+    if (pos < 0 || pos >= NTFS_BS_SIZE)
+        return ntfs_device_default_io_ops.read(dev, buf, count);
+
+    n = (count < NTFS_BS_SIZE - pos) ? count : NTFS_BS_SIZE - pos;
+    memcpy(buf, ntfs_backup_bs + pos, n);
+    if (ntfs_device_default_io_ops.seek(dev, n, SEEK_CUR) < 0)
+        return -1;
+    if (n == count)
+        return n;
+    r = ntfs_device_default_io_ops.read(dev, (char*)buf + n, count - n);
+    return (r < 0) ? n : n + r;
+}
+
+static s64 ntfs_bs_redirect_pread(struct ntfs_device *dev, void *buf, s64 count, s64 offset)
+{
+    s64 n, r;
+
+    if (!ntfs_backup_bs_active || count <= 0 || offset < 0 || offset >= NTFS_BS_SIZE)
+        return ntfs_device_default_io_ops.pread(dev, buf, count, offset);
+
+    n = (count < NTFS_BS_SIZE - offset) ? count : NTFS_BS_SIZE - offset;
+    memcpy(buf, ntfs_backup_bs + offset, n);
+    if (n == count)
+        return n;
+    r = ntfs_device_default_io_ops.pread(dev, (char*)buf + n, count - n, offset + n);
+    return (r < 0) ? n : n + r;
+}
+
+/**
+ * ntfs_mount_check_backup - mount @device read-only, falling back to the
+ * backup boot sector when the primary one is damaged and --use-backup-boot
+ * was requested. On failure NULL is returned (with errno set) and the
+ * device, if allocated, has been freed.
+ */
+static ntfs_volume* ntfs_mount_check_backup(const char* device)
+{
+    unsigned char primary_bs[NTFS_BS_SIZE];
+    struct ntfs_device *dev;
+    ntfs_volume *vol;
+    int fd, primary_ok = 0, err;
+
+    if (!fs_opt.use_backup_boot)
+        return ntfs_mount(device, NTFS_MNT_RDONLY);
+
+    fd = open(device, O_RDONLY);
+    if (fd >= 0) {
+        primary_ok = (pread(fd, primary_bs, NTFS_BS_SIZE, 0) == NTFS_BS_SIZE)
+            && ntfs_boot_sector_is_valid(primary_bs);
+        close(fd);
+    }
+    if (primary_ok)
+        return ntfs_mount(device, NTFS_MNT_RDONLY);
+
+    log_mesg(1, 0, 0, fs_opt.debug, "%s: primary boot sector is damaged, trying the backup boot sector\n", __FILE__);
+    if (!ntfs_load_backup_boot_sector(device)) {
+        log_mesg(1, 0, 0, fs_opt.debug, "%s: backup boot sector is damaged too\n", __FILE__);
+        /* let libntfs-3g report the original mount error */
+        return ntfs_mount(device, NTFS_MNT_RDONLY);
+    }
+
+    ntfs_backup_bs_active = 1;
+    ntfs_bs_redirect_ops = ntfs_device_default_io_ops;
+    ntfs_bs_redirect_ops.read = ntfs_bs_redirect_read;
+    ntfs_bs_redirect_ops.pread = ntfs_bs_redirect_pread;
+
+    dev = ntfs_device_alloc(device, 0, &ntfs_bs_redirect_ops, NULL);
+    if (!dev)
+        return ntfs_mount(device, NTFS_MNT_RDONLY);
+    vol = ntfs_device_mount(dev, NTFS_MNT_RDONLY);
+    if (!vol) {
+        err = errno;
+        ntfs_device_free(dev);
+        errno = err;
+        return NULL;
+    }
+    log_mesg(1, 0, 0, fs_opt.debug, "%s: using the backup boot sector\n", __FILE__);
+    return vol;
+}
+#endif /* NTFS3G */
 
 
 /********************************************************
@@ -142,11 +279,25 @@ static void fs_open(char* device){
 
     int	    err;
     unsigned long long device_size, volume_size;
+    extern cmd_opt opt;
 
+#ifdef NTFS3G
+    ntfs = ntfs_mount_check_backup(device);
+#else
+    if (fs_opt.use_backup_boot)
+        log_mesg(0, 0, 1, fs_opt.debug, "%s: --use-backup-boot is not supported by this ntfs library\n", __FILE__);
     ntfs = ntfs_mount(device, NTFS_MNT_RDONLY);
+#endif
     if (!ntfs) {
         err = errno;
         log_mesg(0, 1, 1, fs_opt.debug, "%s: NOT NTFS partition, ntfs mount error %i\n", __FILE__, err);
+        /* A failed mount leaves no usable volume. Without this exit,
+         * --force would turn the fatal message above into a warning and
+         * read_bitmap()/read_super_blocks() would dereference the NULL
+         * ntfs pointer. */
+        close_ncurses();
+        fprintf(stderr, "Partclone fail, please check %s !\n", opt.logfile);
+        exit(1);
     } else {
         
         if(fs_opt.ignore_fschk){

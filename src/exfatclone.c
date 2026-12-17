@@ -31,9 +31,31 @@ struct exfat ef;
 
 /// open device
 static void fs_open(char* device){
-    log_mesg(2, 0, 0, fs_opt.debug, "%s: exfat_mount\n", __FILE__); 
-    if (exfat_mount(&ef, device, "ro") != 0)
+    extern cmd_opt opt;
+    int mounted = 0;
+
+    log_mesg(2, 0, 0, fs_opt.debug, "%s: exfat_mount\n", __FILE__);
+    if (exfat_mount(&ef, device, "ro") == 0) {
+	mounted = 1;
+    } else if (fs_opt.use_backup_boot) {
+	log_mesg(1, 0, 0, fs_opt.debug, "%s: main boot region is damaged, trying the backup boot region\n", __FILE__);
+	if (exfat_mount_use_backup(&ef, device, "ro") == 0) {
+	    log_mesg(1, 0, 0, fs_opt.debug, "%s: using the backup boot region\n", __FILE__);
+	    mounted = 1;
+	} else {
+	    log_mesg(1, 0, 0, fs_opt.debug, "%s: backup boot region is damaged too\n", __FILE__);
+	}
+    }
+    if (!mounted) {
 	log_mesg(0, 1, 1, fs_opt.debug, "%s: File system exfat open fail\n", __FILE__);
+	/* A failed mount leaves no usable filesystem. Without this exit,
+	 * --force would turn the fatal message above into a warning and
+	 * read_bitmap()/read_super_blocks() would dereference the empty
+	 * struct exfat (NULL super block). */
+	close_ncurses();
+	fprintf(stderr, "Partclone fail, please check %s !\n", opt.logfile);
+	exit(1);
+    }
     log_mesg(2, 0, 0, fs_opt.debug, "%s: exfat_mount done\n", __FILE__);
 }
 
