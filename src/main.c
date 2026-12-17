@@ -65,6 +65,23 @@ cmd_opt opt;
 fs_cmd_opt fs_opt;
 
 /**
+ * Report a fatal condition that --force must not bypass and exit.
+ *
+ * Unlike plain log_mesg(0, 1, 1, ...), which --force downgrades to a
+ * warning, some conditions have no legitimate "forced" continuation:
+ * a source or image describing zero blocks can only produce an empty
+ * image, a silent no-op "success" or an underflowing seek loop
+ * (issue #145).
+ */
+static void fatal_zero_blocks(int debug, const char *reason)
+{
+	log_mesg(0, 1, 1, debug, "Error: %s. Refusing to continue; this check cannot be bypassed with --force.\n", reason);
+	close_ncurses();
+	fprintf(stderr, "Partclone fail, please check %s !\n", opt.logfile);
+	exit(1);
+}
+
+/**
  * main function - for clone or restore data
  */
 int main(int argc, char **argv) {
@@ -212,6 +229,9 @@ int main(int argc, char **argv) {
 		/// get Super Block information from partition
 		read_super_blocks(source, &fs_info);
 
+		if (fs_info.totalblock == 0)
+			fatal_zero_blocks(debug, "source resolves to zero blocks (device size is zero or unreadable)");
+
 		if (img_opt.checksum_mode != CSM_NONE && img_opt.blocks_per_checksum == 0) {
 
 			const unsigned int buffer_capacity = opt.buffer_size > fs_info.block_size
@@ -316,6 +336,9 @@ int main(int argc, char **argv) {
 		/// get Super Block information from partition
 		read_super_blocks(source, &fs_info);
 
+		if (fs_info.totalblock == 0)
+			fatal_zero_blocks(debug, "source resolves to zero blocks (device size is zero or unreadable)");
+
 		check_mem_size(fs_info, img_opt, opt);
 
 		/// alloc a memory to restore bitmap
@@ -361,6 +384,8 @@ int main(int argc, char **argv) {
 		    }
 		    read_super_blocks(target, &fs_info);
 		}
+		if (fs_info.totalblock == 0)
+			fatal_zero_blocks(debug, "source resolves to zero blocks (device size is zero or unreadable)");
 		img_opt.checksum_mode = opt.checksum_mode;
 		img_opt.checksum_size = get_checksum_size(opt.checksum_mode, opt.debug);
 		img_opt.blocks_per_checksum = opt.blocks_per_checksum;
@@ -634,6 +659,12 @@ int main(int argc, char **argv) {
 	// comes from a pipe
 	} else if (opt.chkimg && img_opt.checksum_mode == CSM_NONE
 		&& strcmp(opt.source, "-") != 0) {
+
+		/* load_image_desc*() rejects zero-block headers, but --force
+		 * downgrades that to a warning; keep the (usedblocks - 1)
+		 * arithmetic below from underflowing anyway (issue #145). */
+		if (fs_info.usedblocks == 0)
+			fatal_zero_blocks(debug, "image contains zero used blocks");
 
 		unsigned long long total_offset = (fs_info.usedblocks - 1) * fs_info.block_size;
 		char last_block[fs_info.block_size];

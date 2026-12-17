@@ -1,0 +1,104 @@
+#!/bin/bash
+# Regression test for issue #145 (partclone.imager "Segmentation fault" on a
+# zero-size source) and the follow-up zero-block hardening:
+#
+#   1. cloning a zero-size source must fail cleanly, even with --force
+#   2. partclone.dd must refuse a zero-size source too
+#   3. restoring a zero-block image must fail cleanly instead of silently
+#      "succeeding" with no data written
+#   4. checking a zero-block image must fail cleanly instead of hanging
+#      in the (usedblocks - 1) seek loop, even with --force
+set -e
+
+. "$(dirname "$0")"/_common
+
+ptlimager="$ptldir/partclone.imager"
+ptldd="$ptldir/partclone.dd"
+zero_src="$$_zero_src.raw"
+zero_img="$$_zero.img"
+zero_restore="$$_zero_restore.raw"
+poc_generator="zero_poc"
+poc_img="poc_zero_totalblock_v2.img"
+
+function print_pass() {
+    echo -e "\e[32m[PASS]\e[0m $1"
+}
+
+function print_fail() {
+    echo -e "\e[31m[FAIL]\e[0m $1"
+    cleanup
+    exit 1
+}
+
+function cleanup() {
+    rm -f ${zero_src} ${zero_img} ${zero_restore} ${poc_generator} ${poc_img} ${logfile}
+}
+
+trap cleanup EXIT
+
+# Run a command that is expected to fail. A death by signal (rc >= 128,
+# e.g. the historical SIGSEGV/SIGFPE) fails the test even though the
+# command "failed" as expected.
+function _expect_fail() {
+    if "$@"; then
+        print_fail "expected failure but command succeeded: $*"
+    else
+        rc=$?
+    fi
+    if [ $rc -ge 128 ]; then
+        print_fail "command died by signal (rc=$rc): $*"
+    fi
+}
+
+echo -e "zero-size / zero-block test (issue #145)"
+echo -e "==========================================\n"
+
+[ -f $zero_src ] && rm -f $zero_src
+[ -f $logfile ] && rm -f $logfile
+echo -e "create zero-size source file $zero_src\n"
+dd if=/dev/zero of=$zero_src bs=$dd_bs count=0
+
+echo -e "\n1) imager without --force must fail cleanly\n"
+_expect_fail $ptlimager -c -s $zero_src -O $zero_img -L $logfile
+grep -q "Device size is zero" $logfile || print_fail "'Device size is zero' not found in log"
+print_pass "imager refused zero-size source"
+
+echo -e "\n2) imager with --force must still fail (non-bypassable check)\n"
+rm -f $zero_img $logfile
+_expect_fail $ptlimager -c -F -s $zero_src -O $zero_img -L $logfile
+grep -q "cannot be bypassed with --force" $logfile || print_fail "'cannot be bypassed with --force' not found in log"
+if [ -s $zero_img ]; then
+    print_fail "a zero-block image was written despite the refusal"
+fi
+print_pass "imager refused zero-size source even with --force"
+
+echo -e "\n3) partclone.dd with --force must fail as well\n"
+rm -f $zero_img $logfile
+_expect_fail $ptldd -F -s $zero_src -O $zero_img -L $logfile
+grep -q "cannot be bypassed with --force" $logfile || print_fail "'cannot be bypassed with --force' not found in log"
+print_pass "partclone.dd refused zero-size source even with --force"
+
+echo -e "\n4) craft a zero-block image with the PoC generator\n"
+gcc -o ${poc_generator} ./security_poc.c -I.. -I../src -Wall || print_fail "failed to compile the PoC generator"
+./${poc_generator} zero_totalblock v2 > /dev/null || print_fail "failed to generate the zero-block image"
+[ -s ${poc_img} ] || print_fail "zero-block image was not created"
+
+echo -e "\n5) restore of a zero-block image must fail cleanly\n"
+rm -f $logfile
+_expect_fail $ptlrestore -s ${poc_img} -O /dev/null -C -L $logfile
+grep -q "totalblock is zero" $logfile || print_fail "'totalblock is zero' not found in log"
+print_pass "restore refused zero-block image"
+
+echo -e "\n6) chkimg of a zero-block image must fail cleanly, not hang\n"
+rm -f $logfile
+_expect_fail timeout 60 $ptlchkimg -s ${poc_img} -L $logfile
+grep -q "totalblock is zero" $logfile || print_fail "'totalblock is zero' not found in log"
+print_pass "chkimg refused zero-block image without hanging"
+
+echo -e "\n7) chkimg with --force must hit the non-bypassable guard, not hang\n"
+rm -f $logfile
+_expect_fail timeout 60 $ptlchkimg -F -s ${poc_img} -L $logfile
+grep -q "cannot be bypassed with --force" $logfile || print_fail "'cannot be bypassed with --force' not found in log"
+print_pass "chkimg refused zero-block image even with --force"
+
+echo -e "\nzero-size / zero-block test ok\n"

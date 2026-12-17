@@ -48,7 +48,7 @@ uint32_t crc32(uint32_t seed, void* buffer, long size) {
 int main(int argc, char* argv[]) {
     if (argc != 3) {
         fprintf(stderr, "Usage: %s <poc_type> <version>\n", argv[0]);
-        fprintf(stderr, "  poc_type: invalid_block_size, invalid_usedblocks, inconsistent_device_size, small_file, large_totalblock, large_totalblock_overflow\n");
+        fprintf(stderr, "  poc_type: invalid_block_size, invalid_usedblocks, inconsistent_device_size, small_file, large_totalblock, large_totalblock_overflow, zero_totalblock, zero_usedblocks\n");
         fprintf(stderr, "  version: v1, v2\n");
         return 1;
     }
@@ -90,7 +90,7 @@ int main(int argc, char* argv[]) {
         header.options.bitmap_mode = BM_BIT;
 
         if (strcmp(poc_type, "invalid_block_size") == 0) {
-            header.fs_info.block_size = 65537;
+            header.fs_info.block_size = MAX_BLOCK_SIZE + 1;
             header.fs_info.device_size = 0;
         } else if (strcmp(poc_type, "invalid_usedblocks") == 0) {
             header.fs_info.usedblocks = header.fs_info.totalblock + 1;
@@ -103,6 +103,15 @@ int main(int argc, char* argv[]) {
             header.fs_info.totalblock = ULLONG_MAX;
         } else if (strcmp(poc_type, "large_totalblock_overflow") == 0) {
             header.fs_info.totalblock = ULLONG_MAX - 6 + 800;
+        } else if (strcmp(poc_type, "zero_totalblock") == 0) {
+            header.fs_info.totalblock = 0;
+            header.fs_info.usedblocks = 0;
+            header.fs_info.device_size = 0;
+            /* no checksums: exercises the chkimg size-verification path */
+            header.options.checksum_mode = CSM_NONE;
+            header.options.checksum_size = 0;
+        } else if (strcmp(poc_type, "zero_usedblocks") == 0) {
+            header.fs_info.usedblocks = 0;
         }
 
         init_crc32(&header.crc);
@@ -125,7 +134,7 @@ int main(int argc, char* argv[]) {
         header.fs_info.device_size = header.fs_info.totalblock * header.fs_info.block_size;
 
         if (strcmp(poc_type, "invalid_block_size") == 0) {
-            header.fs_info.block_size = 65537;
+            header.fs_info.block_size = MAX_BLOCK_SIZE + 1;
              header.fs_info.device_size = 0;
         } else if (strcmp(poc_type, "invalid_usedblocks") == 0) {
             header.fs_info.usedblocks = header.fs_info.totalblock + 1;
@@ -138,6 +147,12 @@ int main(int argc, char* argv[]) {
             header.fs_info.totalblock = ULLONG_MAX;
         } else if (strcmp(poc_type, "large_totalblock_overflow") == 0) {
             header.fs_info.totalblock = ULLONG_MAX - 6 + 800;
+        } else if (strcmp(poc_type, "zero_totalblock") == 0) {
+            header.fs_info.totalblock = 0;
+            header.fs_info.usedblocks = 0;
+            header.fs_info.device_size = 0;
+        } else if (strcmp(poc_type, "zero_usedblocks") == 0) {
+            header.fs_info.usedblocks = 0;
         }
 
         FILE* fp = fopen(filename, "wb");
