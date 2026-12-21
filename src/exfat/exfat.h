@@ -213,6 +213,11 @@ const char* exfat_get_label(struct exfat* ef);
 int exfat_set_label(struct exfat* ef, const char* label);
 
 int exfat_mount(struct exfat* ef, const char* spec, const char* options);
+
+/* partclone extension (see src/exfat/readme.md): mount read-only through
+   the backup boot region, for volumes with a damaged main boot region */
+int exfat_mount_use_backup(struct exfat* ef, const char* spec, const char* options);
+
 void exfat_unmount(struct exfat* ef);
 
 time_t exfat_exfat2unix(le16_t date, le16_t time, uint8_t centisec);

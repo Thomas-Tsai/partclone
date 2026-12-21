@@ -43,8 +43,103 @@ char *fat_type = "FATXX";
 #define MSDOS_DIR_BITS 5        /* log2(sizeof(struct msdos_dir_entry)) */
 #define MAX_FAT_CLUSTERS (0x0FFFFFF6ULL) // Max valid clusters for FAT32 to prevent DoS from maliciously large cluster count(1-8TB)
 unsigned long long total_block = 0;
+/* FAT32 keeps a copy of the boot sector at sector 6 of the volume */
+#define FAT32_BACKUP_BOOT_SECTOR 6
 
 static unsigned long long get_used_block();
+
+/// Detect the FAT type described by a boot sector.
+/// Returns FAT_12, FAT_16, FAT_32, or 0 when the sector does not describe
+/// any recognizable FAT filesystem.
+static int fat_type_of(const FatBootSector* sb)
+{
+    off_t total_sectors;
+    off_t logical_sector_size;
+    off_t data_start;
+    off_t data_size;
+    off_t clusters;
+    off_t root_start;
+    unsigned int root_entries;
+
+    if ((sb->u.fat16.ext_signature == 0x29) || (sb->fat_length && !sb->u.fat32.fat_length)) {
+	total_sectors = (sb->sectors != 0) ? (off_t)sb->sectors : (off_t)sb->sector_count;
+	logical_sector_size = sb->sector_size;
+	root_start = (sb->reserved + sb->fats * sb->fat_length) * logical_sector_size;
+	root_entries = sb->dir_entries;
+	data_start = root_start + ROUND_TO_MULTIPLE(root_entries <<MSDOS_DIR_BITS,logical_sector_size);
+	data_size = (off_t) total_sectors * logical_sector_size - data_start;
+	if (data_size <= 0)
+	    return 0;
+
+	clusters = data_size / (sb->cluster_size * logical_sector_size);
+	if (clusters <= 0)
+	    return 0;
+
+        if (clusters >= FAT12_THRESHOLD)
+            return FAT_16;
+        return FAT_12;
+    } else if ((sb->u.fat32.fat_name[4] == '2')||(!sb->fat_length && sb->u.fat32.fat_length)) {
+        return FAT_32;
+    }
+    return 0;
+}
+
+/// Check that a boot sector is self-consistent enough to trust the
+/// geometry it declares (boot signature, BPB sanity, recognizable type).
+static int fat_boot_sector_is_valid(const FatBootSector* sb)
+{
+    switch (sb->sector_size) {
+        case 512:
+        case 1024:
+        case 2048:
+        case 4096:
+            break;
+        default:
+            return 0;
+    }
+    if (sb->cluster_size == 0 || sb->fats == 0 || sb->reserved == 0)
+        return 0;
+    if (sb->sectors == 0 && sb->sector_count == 0)
+        return 0;
+    if (sb->boot_sign != 0xAA55)
+        return 0;
+    if (fat_type_of(sb) == 0)
+        return 0;
+    return 1;
+}
+
+/**
+ * Read the FAT32 backup boot sector into fat_sb. Its location is sector 6,
+ * but the sector size is only declared by a valid boot sector, so try
+ * every sector size allowed by the FAT specification and require the
+ * candidate to be self-consistent. Returns 1 on success, 0 on failure.
+ */
+static int fat_load_backup_boot_sector(void)
+{
+    static const unsigned int candidate_sizes[] = { 512, 1024, 2048, 4096 };
+    FatBootSector* sb;
+    unsigned int i;
+    int found = 0;
+
+    sb = (FatBootSector*)malloc(sizeof(FatBootSector));
+    if (sb == NULL) {
+        log_mesg(0, 1, 1, fs_opt.debug, "%s, %i, ERROR:%s", __func__, __LINE__, strerror(errno));
+        return 0;
+    }
+    for (i = 0; i < sizeof(candidate_sizes)/sizeof(candidate_sizes[0]); i++) {
+        off_t offset = (off_t)FAT32_BACKUP_BOOT_SECTOR * candidate_sizes[i];
+
+        if (pread(ret, sb, sizeof(FatBootSector), offset) == sizeof(FatBootSector)
+                && sb->sector_size == candidate_sizes[i]
+                && fat_boot_sector_is_valid(sb)) {
+            memcpy(&fat_sb, sb, sizeof(FatBootSector));
+            found = 1;
+            break;
+        }
+    }
+    free(sb);
+    return found;
+}
 
 /// get fet type
 static void get_fat_type(){
@@ -268,10 +363,26 @@ static unsigned long long mark_reserved_sectors(unsigned long* fat_bitmap, unsig
     return block;
 }
 
+/**
+ * Report a --use-backup-boot failure that --force must not bypass: the
+ * user explicitly asked for the backup boot sector, so silently falling
+ * back to the primary one would be misleading.
+ */
+static void fat_backup_flag_error(const char* reason)
+{
+    extern cmd_opt opt;
+
+    log_mesg(0, 1, 1, fs_opt.debug, "%s, %i, ERROR: %s\n", __func__, __LINE__, reason);
+    close_ncurses();
+    fprintf(stderr, "Partclone fail, please check %s !\n", opt.logfile);
+    exit(1);
+}
+
 /// open device
 static void fs_open(char* device)
 {
     char *buffer;
+    int primary_ok;
 
     log_mesg(2, 0, 0, fs_opt.debug, "%s: open device\n", __FILE__);
     ret = open(device, O_RDONLY);
@@ -289,11 +400,32 @@ static void fs_open(char* device)
         free(buffer);
     }
 
+    primary_ok = fat_boot_sector_is_valid(&fat_sb);
+
+    if (fs_opt.use_backup_boot) {
+        if (primary_ok) {
+            if (fat_type_of(&fat_sb) != FAT_32)
+                fat_backup_flag_error("FAT12/16 volumes have no backup boot sector; --use-backup-boot only supports FAT32");
+        } else {
+            log_mesg(1, 0, 0, fs_opt.debug, "%s: primary boot sector is damaged, trying the backup boot sector\n", __FILE__);
+            if (fat_load_backup_boot_sector()) {
+                log_mesg(1, 0, 0, fs_opt.debug, "%s: using the backup boot sector\n", __FILE__);
+                if (fat_type_of(&fat_sb) != FAT_32)
+                    fat_backup_flag_error("the backup boot sector does not describe a FAT32 volume");
+            } else {
+                fat_backup_flag_error("the FAT boot sector is damaged and no valid backup boot sector was found");
+            }
+        }
+    }
+
     if (fat_sb.sector_size == 0) {
         log_mesg(0, 1, 1, fs_opt.debug, "%s, %i, ERROR: Invalid sector_size (0) in FAT boot sector\n", __func__, __LINE__);
     }
     if (fat_sb.cluster_size == 0) {
         log_mesg(0, 1, 1, fs_opt.debug, "%s, %i, ERROR: Invalid cluster_size (0) in FAT boot sector\n", __func__, __LINE__);
+    }
+    if (!fat_boot_sector_is_valid(&fat_sb)) {
+        log_mesg(0, 1, 1, fs_opt.debug, "%s, %i, ERROR: Invalid FAT boot sector\n", __func__, __LINE__);
     }
 
     if (read(ret, &fatfs_info, sizeof(FatFsInfo)) != sizeof(FatFsInfo))
@@ -536,10 +668,14 @@ static unsigned long long get_used_block()
 
     /// The second fat is used to check FAT status
     fat_stat = check_fat_status();
-    if (fat_stat == 1)
-        log_mesg(0, 1, 1, fs_opt.debug, "%s: Filesystem isn't in valid state. May be it is not cleanly unmounted.\n\n", __FILE__);
-    else if (fat_stat == 2)
-        log_mesg(0, 1, 1, fs_opt.debug, "%s: I/O error! %X\n", __FILE__);
+    if(fs_opt.ignore_fschk){
+        log_mesg(1, 0, 0, fs_opt.debug, "%s: Ignore filesystem check\n", __FILE__);
+    }else{
+        if (fat_stat == 1)
+            log_mesg(0, 1, 1, fs_opt.debug, "%s: Filesystem isn't in valid state. May be it is not cleanly unmounted.\n\n", __FILE__);
+        else if (fat_stat == 2)
+            log_mesg(0, 1, 1, fs_opt.debug, "%s: I/O error! %X\n", __FILE__);
+    }
 
     for (i=0; i < cluster_count; i++){
 	if (block >= total_sector)

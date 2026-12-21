@@ -127,6 +127,7 @@ struct cmd_opt
     int force;
     int ignore_fschk;
     int ignore_crc;
+    int use_backup_boot;
     int quiet;
     int blockfile;
     int torrent_only;

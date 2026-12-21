@@ -120,6 +120,7 @@ man(1), man(7), http://www.tldp.org/HOWTO/Man-Page/
       <arg choice="opt"><group choice="opt"><arg choice="plain"><option>-f</option></arg><arg choice="plain"><option>--UI-fresh</option></arg></group></arg>
       <arg choice="opt"><group choice="opt"><arg choice="plain"><option>-F</option></arg><arg choice="plain"><option>--force</option></arg></group></arg>
       <arg choice="opt"><group choice="opt"><arg choice="plain"><option>-I</option></arg><arg choice="plain"><option>--ignore_fschk</option></arg></group></arg>
+      <arg choice="opt"><option>--use-backup-boot</option></arg>
       <arg choice="opt"><group choice="opt"><arg choice="plain"><option>-i</option></arg><arg choice="plain"><option>--ignore_crc</option></arg></group></arg>
       <arg choice="opt"><group choice="opt"><arg choice="plain"><option>-C</option></arg><arg choice="plain"><option>--nocheck</option></arg></group></arg>
       <arg choice="opt"><group choice="opt"><arg choice="plain"><option>-R</option></arg><arg choice="plain"><option>--rescue</option></arg></group></arg>
@@ -281,19 +282,25 @@ man(1), man(7), http://www.tldp.org/HOWTO/Man-Page/
         </listitem>
       </varlistentry>
        <varlistentry>
-        <term><option>-I</option></term>
-        <term><option>--ignore_fschk</option></term>
-        <listitem>
-          <para>Ignore filesystem check.</para>
-        </listitem>
-      </varlistentry>
+         <term><option>-I</option></term>
+         <term><option>--ignore_fschk</option></term>
+         <listitem>
+           <para>Ignore filesystem check.</para>
+         </listitem>
+       </varlistentry>
        <varlistentry>
-        <term><option>-i</option></term>
-        <term><option>--ignore_crc</option></term>
-        <listitem>
-          <para>Ignore crc check error.</para>
-        </listitem>
-      </varlistentry>
+         <term><option>--use-backup-boot</option></term>
+         <listitem>
+           <para>Open the filesystem through its backup boot sector when the primary one is damaged (ntfs, exfat, fat32). The source device is never modified.</para>
+         </listitem>
+       </varlistentry>
+       <varlistentry>
+         <term><option>-i</option></term>
+         <term><option>--ignore_crc</option></term>
+         <listitem>
+           <para>Ignore crc check error.</para>
+         </listitem>
+       </varlistentry>
        <varlistentry>
         <term><option>-F</option></term>
         <term><option>--force</option></term>

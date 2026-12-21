@@ -3,6 +3,8 @@ TESTS =  dd.test
 TESTS += zero_size.test
 
 if ENABLE_FS_TEST
+# covers ntfs, exfat and fat32; skips the filesystems whose mkfs is absent
+TESTS += use_backup_boot.test
 if ENABLE_EXTFS
 TESTS += ext2.test
 TESTS += ext3.test

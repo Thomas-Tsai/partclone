@@ -141,6 +141,7 @@ int main(int argc, char **argv) {
 	debug = opt.debug;
 	fs_opt.debug = debug;
 	fs_opt.ignore_fschk = opt.ignore_fschk;
+	fs_opt.use_backup_boot = opt.use_backup_boot;
 
 	//if(opt.debug)
 	open_log(opt.logfile);
