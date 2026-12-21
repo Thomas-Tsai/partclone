@@ -2300,7 +2300,7 @@ long long skip_bytes(int *fd, char *empty_buffer, unsigned long long empty_buffe
 	return completed;
 }
 
-int skip_blocks(int *fd, char *empty_buffer, unsigned long long empty_buffer_size, unsigned long long empty_count, cmd_opt *opt, unsigned long long *block_id) {
+int skip_blocks(int *fd, char *empty_buffer, unsigned long long empty_buffer_size, unsigned long long empty_count, cmd_opt *opt, _Atomic unsigned long long *block_id) {
 	unsigned long long i;
 	int w_size;
 	if (empty_count == 0)

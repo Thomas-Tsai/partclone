@@ -34,6 +34,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <assert.h>
 #include <dirent.h>
 #include <limits.h>
@@ -47,9 +48,13 @@
 void *thread_update_pui(void *arg);
 /// progress_bar structure defined in progress.h
 progress_bar prog;
-unsigned long long copied;
-unsigned long long block_id;
-int done;
+/// progress counters: written by the main thread in the data loops and
+/// read by thread_update_pui() without a lock, so they must be atomic
+/// (TSan flags the unlocked sharing; 32-bit builds could also observe
+/// torn unsigned long long values)
+_Atomic unsigned long long copied;
+_Atomic unsigned long long block_id;
+_Atomic int done;
 
 #include "partclone.h"
 #include "json_status.h"
