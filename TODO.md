@@ -289,7 +289,12 @@ keeps its rework below:
    IMAGE form unchanged (attach only). Verified: foreground
    mount/read/SIGINT cycle, --detach round, EBUSY lazy unmount,
    mount-fail path (file as mountpoint), bare-IMAGE cmp — all
-   clean.
+   clean. Regression fixed same day (27fec11): the bounded queue
+   join also ran on the serving path, so the daemon _exit(0)'d 3 s
+   after mounting (bench rounds never caught it — they all finished
+   within the 3 s window; a real 118 GiB NTFS image did); joins now
+   block indefinitely while serving and only time out after
+   STOP_DEV (g_stopping).
    Note: libublksrv 1.10's ublksrv.pc lacks `-I${includedir}` /
    `-L${libdir}` — fixed in the experiment prefix
    (/tmp/opencode/partclone-ublk-exp/ublksrv-inst); an upstream
