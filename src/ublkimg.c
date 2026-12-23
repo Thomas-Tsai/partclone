@@ -64,6 +64,7 @@ static struct pc_map g_map;
 /* one-shot mount mode */
 static const char *g_mountpoint;
 static volatile sig_atomic_t g_mounted;
+static volatile sig_atomic_t g_stopping;
 static char g_devnode[64];
 
 static void info_usage(void)
@@ -268,6 +269,7 @@ static void sig_handler(int sig)
 {
 	static const char msg[] = "partclone.ublkimg: stopping\n";
 
+	g_stopping = 1;
 	if (write(2, msg, sizeof(msg) - 1)) { /* silence warn-unused-result */ }
 	do_umount();
 	ublksrv_ctrl_stop_dev(this_dev);
@@ -392,22 +394,30 @@ static int ublkimg_io_handler(struct ublksrv_ctrl_dev *ctrl_dev)
 
 out:
 	for (i = 0; i < dinfo->nr_hw_queues; i++) {
-		struct timespec ts;
-
-		clock_gettime(CLOCK_REALTIME, &ts);
-		ts.tv_sec += 3;
 		/*
-		 * STOP_DEV already froze and deleted the device; with no
-		 * IO in flight a queue thread can linger blocked in
-		 * io_uring_enter for up to UBLKSRV_IO_IDLE_SECS (20 s),
-		 * so do not wait for it past a short grace period — the
-		 * process must be gone promptly after Ctrl-C.
+		 * While serving, block here until the thread exits —
+		 * that only happens after STOP_DEV.  Only once we are
+		 * stopping may a join time out: with no IO in flight a
+		 * libublksrv queue thread can linger blocked in
+		 * io_uring_enter for up to UBLKSRV_IO_IDLE_SECS (20 s)
+		 * after STOP_DEV, and the process must still be gone
+		 * promptly after Ctrl-C (STOP_DEV already froze and
+		 * deleted the device, so bailing is safe).
 		 */
-		if (pthread_timedjoin_np(infos[i].thread, &thread_ret, &ts)) {
-			fprintf(stderr,
-				"partclone.ublkimg: queue %d did not stop, exiting\n",
-				i);
-			_exit(0);
+		for (;;) {
+			struct timespec ts;
+
+			clock_gettime(CLOCK_REALTIME, &ts);
+			ts.tv_sec += 3;
+			if (pthread_timedjoin_np(infos[i].thread,
+						 &thread_ret, &ts) == 0)
+				break;
+			if (g_stopping) {
+				fprintf(stderr,
+					"partclone.ublkimg: queue %d did not stop, exiting\n",
+					i);
+				_exit(0);
+			}
 		}
 	}
 
