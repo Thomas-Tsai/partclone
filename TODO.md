@@ -299,7 +299,19 @@ keeps its rework below:
    SIGINT (light raw mode, settings restored on exit) and an
    external unmount of the mountpoint auto-stops the daemon as FUSE
    mounts do — the old build kept serving after a manual umount and
-   held the terminal.
+   held the terminal. Second fix round (same day): `g_done` was set
+   at the io_handler `out:` label, which the SUCCESS path
+   fall-through reaches at mount time, so the watcher exited
+   instantly and umount detection never fired (the interactive
+   rounds still worked because Esc→SIGINT does not depend on the
+   watcher); `g_done` now flips only in main() after io_handler
+   returns, and EOF stdin paces the watcher instead of spinning.
+   Added `-t/--fstype` (always read-only, no -o): with a mountpoint,
+   pass the type to mount(8) instead of probing — `-t ntfs-3g`
+   forces the FUSE driver, `-t ntfs3` the kernel one (verified both,
+   plus auto-probe, on a 64 MiB NTFS image; FUSE mounts work
+   end-to-end incl. umount auto-exit). Attach-only mode (--detach,
+   no mountpoint) stays the "standard mount yourself" path.
    Static linking works with `--enable-static-linking`: libublksrv.a
    embeds C++ (nlohmann/json), so `src/Makefile.am` adds
    `-lstdc++ -lm` to ublkimg's LDADD under ENABLE_STATIC; stripped

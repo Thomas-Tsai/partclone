@@ -30,7 +30,7 @@
 partclone.ublkimg \- expose a partclone image as a read-only ublk block device
 .SH "SYNOPSIS"
 .HP \w'\fBpartclone\&.ublkimg\fR\ 'u
-\fBpartclone\&.ublkimg\fR [[\fB\-q\fR\ |\ \fB\-\-queues\fR]\ \fINR_QUEUES\fR] [[\fB\-b\fR\ |\ \fB\-\-bufkb\fR]\ \fIMAX_IO_BUF_KB\fR] [[\fB\-d\fR\ |\ \fB\-\-dev\-id\fR]\ \fIDEV_ID\fR] [\fB\-\-detach\fR] \fIIMAGE\fR [\fIMOUNTPOINT\fR]
+\fBpartclone\&.ublkimg\fR [[\fB\-q\fR\ |\ \fB\-\-queues\fR]\ \fINR_QUEUES\fR] [[\fB\-b\fR\ |\ \fB\-\-bufkb\fR]\ \fIMAX_IO_BUF_KB\fR] [[\fB\-d\fR\ |\ \fB\-\-dev\-id\fR]\ \fIDEV_ID\fR] [\fB\-\-detach\fR] [[\fB\-t\fR\ |\ \fB\-\-fstype\fR]\ \fIFSTYPE\fR] \fIIMAGE\fR [\fIMOUNTPOINT\fR]
 .HP
 \fBpartclone\&.ublkimg\fR \fB\-T\fR \fIIMAGE\fR \fIREFERENCE_RAW\fR
 .SH "DESCRIPTION"
@@ -42,7 +42,18 @@ With a \fIMOUNTPOINT\fR argument the device is mounted read\-only (filesystem ty
 \fBmount\fR(8)) and the program keeps serving in the foreground; SIGINT or SIGTERM unmounts and detaches, leaving nothing behind. On an interactive terminal (foreground mode), pressing \fBEsc\fR or \fBq\fR does the same, and an external unmount of the mountpoint also stops the program (as FUSE mounts do)\&. A missing mountpoint is created automatically; a failing mount (unmountable filesystem, unusable mountpoint) detaches the device and exits non\-zero.
 .PP
 Without \fIMOUNTPOINT\fR the device is only attached and its name (e\&.g\&.
-/dev/ublkb0) is printed on stdout for manual use (mount, fsck, cmp).
+/dev/ublkb0) is printed on stdout for manual use (mount, fsck, cmp)\&. Prefer standard
+\fBmount\fR(8)
+over the built\-in one\-\fBshot\fR? Combine with
+\fB\-\-detach\fR:
+.RS 4
+.nf
+partclone.ublkimg \-\-detach sda1.img        # reports pid and /dev/ublkbN
+mount \-o ro /dev/ublkb0 /mnt/pt            # any type, any options
+# ... use /mnt/pt ...
+umount /mnt/pt && kill \-TERM <pid>         # release the device
+.fi
+.RE
 .PP
 The image is never modified: the device is created read\-only and writes fail with EIO\&. Mounting it read\-write is not possible\&.
 .SH "OPTIONS"
@@ -76,6 +87,22 @@ Request a specific ublk device id instead of the next free one\&.
 .RS 4
 Daemonize after attaching/mounting: the command reports the device, mountpoint and daemon pid once the mount is up and returns to the shell; stop the daemon with
 \fBkill \-TERM\fR \fIpid\fR\&.
+.RE
+.PP
+\fB\-t\fR \fIFSTYPE\fR, \fB\-\-fstype\fR \fIFSTYPE\fR
+.RS 4
+With a \fIMOUNTPOINT\fR, mount with this filesystem type instead of probing the device superblock \(em for example
+\fB\-t\ ntfs\-3g\fR
+to force the FUSE NTFS driver instead of the kernel
+\fBntfs3\fR\&. FUSE filesystems work: the program execs
+\fBmount\fR(8),
+which runs the type's mount helper; the mount is always read\-only (no
+\fB\-o\fR
+override) and so is the device at the block layer\&. Without
+\fIMOUNTPOINT\fR
+this option is ignored \(em attach\-only mode stops at the device; use the standard
+\fBmount\fR(8)
+yourself\&.
 .RE
 .PP
 \fB\-T\fR \fIIMAGE\fR \fIREFERENCE_RAW\fR

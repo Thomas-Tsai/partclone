@@ -54,7 +54,12 @@ Basic Usage:
 
  - mount an image as a read-only block device (no restore; kernel 6.0+, libublksrv)
 
-    `partclone.ublkimg sda1.img /mnt/pt`
+    `partclone.ublkimg sda1.img /mnt/pt`          # Ctrl-C/Esc/q or umount to stop
+    `partclone.ublkimg -t ntfs-3g sda1.img /mnt`  # force a filesystem type (FUSE ok)
+
+ - or stop at the device and mount it yourself:
+
+    `partclone.ublkimg --detach sda1.img && mount -o ro /dev/ublkb0 /mnt/pt`
 
  - expose the used-block runs of an image as files (bittorrent block view)
 

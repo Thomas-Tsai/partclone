@@ -65,8 +65,12 @@ static struct pc_map g_map;
 
 /* one-shot mount mode */
 static const char *g_mountpoint;
+static const char *g_fstype;	/* -t: override mount(8) fs probing */
 static volatile sig_atomic_t g_mounted;
+/* set only by the signal handler; allows the queue-join timeout */
 static volatile sig_atomic_t g_stopping;
+/* set when io_handler is leaving; winds the stdin watcher down */
+static volatile sig_atomic_t g_done;
 static char g_devnode[64];
 static dev_t g_mount_dev;
 
@@ -93,6 +97,8 @@ static void info_usage(void)
 		    "  --detach            daemonize after attaching/mounting; stop with\n"
 		    "                      kill -TERM <pid>\n"
 		    "  without MOUNTPOINT  attach only, print /dev/ublkbN on stdout\n"
+		    "  -t FSTYPE           mount with this filesystem type instead of\n"
+		    "                      probing (e.g. -t ntfs-3g); always read-only\n"
 		    "  options: -q NR_QUEUES (4), -b MAX_IO_BUF_KB (512), -d DEV_ID\n"
 		    "\n"
 		    , VERSION);
@@ -246,14 +252,25 @@ static int ensure_mountpoint(const char *mpt)
 /* /bin/mount so libmount probes the filesystem type from the device */
 static int pc_exec_mount(const char *devnode, const char *mpt)
 {
+	/*
+	 * exec(1) /bin/mount rather than mount(2): libmount probes the
+	 * filesystem type from the device superblock, and for FUSE
+	 * filesystems it runs the type's mount helper with its own
+	 * handshake, which mount(2) cannot do.  The mount is always
+	 * read-only, and so is the device at the block layer.
+	 */
 	pid_t pid = fork();
 	int st;
 
 	if (pid < 0)
 		return -1;
 	if (pid == 0) {
-		execl("/bin/mount", "mount", "-o", "ro", devnode, mpt,
-		      (char *)NULL);
+		if (g_fstype)
+			execl("/bin/mount", "mount", "-t", g_fstype,
+			      "-o", "ro", devnode, mpt, (char *)NULL);
+		else
+			execl("/bin/mount", "mount",
+			      "-o", "ro", devnode, mpt, (char *)NULL);
 		_exit(127);
 	}
 	if (waitpid(pid, &st, 0) < 0)
@@ -300,6 +317,8 @@ static void restore_termios(void)
 /* request a stop from a worker thread: reuse the signal path */
 static void request_stop(const char *why)
 {
+	if (g_done || g_stopping)
+		return;
 	fprintf(stderr, "partclone.ublkimg: %s\n", why);
 	kill(getpid(), SIGINT);
 }
@@ -313,17 +332,37 @@ static void request_stop(const char *why)
  */
 static void *stdin_watch_fn(void *arg)
 {
-	while (!g_stopping) {
+	while (!g_stopping && !g_done) {
 		struct pollfd pfd = { .fd = STDIN_FILENO, .events = POLLIN };
 		struct stat st;
 		uint8_t buf[16];
 		ssize_t n;
 
+		if (g_mount_dev) {
+			if (stat(g_mountpoint, &st) == 0) {
+				if (st.st_dev != g_mount_dev) {
+					request_stop("mountpoint no longer mounted, stopping");
+					break;
+				}
+			} else if (errno == ENOENT) {
+				request_stop("mountpoint removed, stopping");
+				break;
+			}
+		}
 		if (poll(&pfd, 1, 500) <= 0)
-			goto check_mount;
+			continue;
 		n = read(STDIN_FILENO, buf, sizeof(buf));
-		if (n <= 0)
-			goto check_mount;
+		if (n <= 0) {
+			/*
+			 * EOF or empty read (stdin may be /dev/null):
+			 * pace the loop so the mountpoint check above
+			 * runs every ~500 ms instead of spinning.
+			 */
+			struct timespec ts = { 0, 500 * 1000 * 1000 };
+
+			nanosleep(&ts, NULL);
+			continue;
+		}
 		if (buf[0] == 0x1b) {
 			/* lone Esc stops; a key escape sequence does not */
 			if (n > 1)
@@ -336,16 +375,6 @@ static void *stdin_watch_fn(void *arg)
 		}
 		if (buf[0] == 'q' || buf[0] == 'Q') {
 			request_stop("q pressed, stopping");
-			break;
-		}
-check_mount:
-		if (g_mount_dev && stat(g_mountpoint, &st) == 0) {
-			if (st.st_dev != g_mount_dev) {
-				request_stop("mountpoint no longer mounted, stopping");
-				break;
-			}
-		} else if (g_mount_dev && errno == ENOENT) {
-			request_stop("mountpoint removed, stopping");
 			break;
 		}
 	}
@@ -475,13 +504,6 @@ static int ublkimg_io_handler(struct ublksrv_ctrl_dev *ctrl_dev)
 	fflush(stdout);
 
 out:
-	/*
-	 * Every path reaching here has issued STOP_DEV (error paths do
-	 * it explicitly; the serving path arrives after the signal
-	 * handler).  Mark stopping so the queue-join timeout below and
-	 * the stdin watcher wind down.
-	 */
-	g_stopping = 1;
 	for (i = 0; i < dinfo->nr_hw_queues; i++) {
 		/*
 		 * While serving, block here until the thread exits —
@@ -580,6 +602,7 @@ int main(int argc, char *argv[])
 		{ "bufkb",	1,	NULL, 'b' },
 		{ "dev-id",	1,	NULL, 'd' },
 		{ "detach",	0,	NULL, 'D' },
+		{ "fstype",	1,	NULL, 't' },
 		{ NULL }
 	};
 
@@ -591,12 +614,13 @@ int main(int argc, char *argv[])
 	if (argc == 4 && !strcmp(argv[1], "-T"))
 		return run_selftest(argv[2], argv[3]);
 
-	while ((optc = getopt_long(argc, argv, "q:b:d:D", longopts, NULL)) != -1) {
+	while ((optc = getopt_long(argc, argv, "q:b:d:Dt:", longopts, NULL)) != -1) {
 		switch (optc) {
 		case 'q': data.nr_hw_queues = atoi(optarg); break;
 		case 'b': data.max_io_buf_bytes = atoi(optarg) << 10; break;
 		case 'd': data.dev_id = atoi(optarg); break;
 		case 'D': detach = 1; break;
+		case 't': g_fstype = optarg; break;
 		default: info_usage();
 		}
 	}
@@ -705,25 +729,29 @@ int main(int argc, char *argv[])
 		freopen("/dev/null", "r", stdin);
 		freopen("/dev/null", "w", stdout);
 		freopen("/dev/null", "w", stderr);
-	} else if (g_mountpoint && isatty(STDIN_FILENO)) {
+	} else if (!detach) {
 		/*
-		 * Foreground interactive: quit on Esc/q, and stop when
-		 * the mountpoint is unmounted.  Keep ISIG so Ctrl-C
-		 * still raises SIGINT normally.
+		 * Foreground with a mountpoint: quit on Esc/q (tty
+		 * only), and stop when the mountpoint is unmounted
+		 * (any stdin — FUSE mounts do the same regardless of
+		 * interactivity).  Keep ISIG so Ctrl-C still works.
 		 */
-		struct termios tio;
+		if (g_mountpoint && isatty(STDIN_FILENO)) {
+			struct termios tio;
 
-		if (tcgetattr(STDIN_FILENO, &tio) == 0) {
-			g_saved_tio = tio;
-			tio.c_lflag &= ~(ICANON | ECHO);
-			tio.c_cc[VMIN] = 0;
-			tio.c_cc[VTIME] = 0;
-			if (tcsetattr(STDIN_FILENO, TCSANOW, &tio) == 0) {
-				g_tio_raw = 1;
-				atexit(restore_termios);
+			if (tcgetattr(STDIN_FILENO, &tio) == 0) {
+				g_saved_tio = tio;
+				tio.c_lflag &= ~(ICANON | ECHO);
+				tio.c_cc[VMIN] = 0;
+				tio.c_cc[VTIME] = 0;
+				if (tcsetattr(STDIN_FILENO, TCSANOW, &tio) == 0) {
+					g_tio_raw = 1;
+					atexit(restore_termios);
+				}
 			}
 		}
-		if (pthread_create(&g_watch_thread, NULL,
+		if (g_mountpoint &&
+		    pthread_create(&g_watch_thread, NULL,
 				   stdin_watch_fn, NULL))
 			g_watch_thread = pthread_self();
 	}
@@ -733,6 +761,8 @@ int main(int argc, char *argv[])
 		log_mesg(0, 1, 1, opt.debug, "io_handler failed: %d (%s)\n",
 			 r, strerror(-r));
 
+	/* serving is over: let the stdin watcher wind down, then reap it */
+	g_done = 1;
 	if (g_tio_raw && !pthread_equal(g_watch_thread, pthread_self()))
 		pthread_join(g_watch_thread, NULL);
 
