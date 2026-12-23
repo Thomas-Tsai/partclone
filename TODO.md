@@ -294,7 +294,12 @@ keeps its rework below:
    after mounting (bench rounds never caught it — they all finished
    within the 3 s window; a real 118 GiB NTFS image did); joins now
    block indefinitely while serving and only time out after
-   STOP_DEV (g_stopping).
+   STOP_DEV (g_stopping). Interactive polish (7ab9128), confirmed on
+   the real 118 GiB NTFS image: on a tty, Esc or 'q' stops like
+   SIGINT (light raw mode, settings restored on exit) and an
+   external unmount of the mountpoint auto-stops the daemon as FUSE
+   mounts do — the old build kept serving after a manual umount and
+   held the terminal.
    Static linking works with `--enable-static-linking`: libublksrv.a
    embeds C++ (nlohmann/json), so `src/Makefile.am` adds
    `-lstdc++ -lm` to ublkimg's LDADD under ENABLE_STATIC; stripped
