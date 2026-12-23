@@ -295,6 +295,10 @@ keeps its rework below:
    within the 3 s window; a real 118 GiB NTFS image did); joins now
    block indefinitely while serving and only time out after
    STOP_DEV (g_stopping).
+   Static linking works with `--enable-static-linking`: libublksrv.a
+   embeds C++ (nlohmann/json), so `src/Makefile.am` adds
+   `-lstdc++ -lm` to ublkimg's LDADD under ENABLE_STATIC; stripped
+   binary is ~8 MB and self-contained.
    Note: libublksrv 1.10's ublksrv.pc lacks `-I${includedir}` /
    `-L${libdir}` — fixed in the experiment prefix
    (/tmp/opencode/partclone-ublk-exp/ublksrv-inst); an upstream

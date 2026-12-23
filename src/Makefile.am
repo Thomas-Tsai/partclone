@@ -265,6 +265,11 @@ partclone_ublkimg_SOURCES=ublkimg.c pcmap.c pcmap.h partclone.c checksum.c partc
 partclone_ublkimg_CFLAGS=$(UBLKSRV_CFLAGS)
 partclone_ublkimg_LDADD=$(UBLKSRV_LIBS) torrent_helper.o $(CRYPTO_DEPS) ${LDADD_static} $(PCL_XXHASH_LIBS)
 if ENABLE_STATIC
+# libublksrv.a embeds C++ code (nlohmann/json); the shared lib pulls
+# libstdc++ transitively, a static link needs it spelled out
+partclone_ublkimg_LDADD+=-lstdc++ -lm
+endif
+if ENABLE_STATIC
 partclone_ublkimg_LDADD+=-ldl
 endif
 endif
