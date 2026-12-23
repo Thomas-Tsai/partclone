@@ -39,7 +39,7 @@ partclone.ublkimg \- expose a partclone image as a read-only ublk block device
 maps an existing partclone image to a read-only block device through the kernel ublk (user\- and space block device) driver, with no restore step: arbitrary byte ranges of the virtual device are served straight from the image by the shared partclone mapping core (used\-block ordinal index, checksum\-aware segmentation, hole zero\-fill).
 .PP
 With a \fIMOUNTPOINT\fR argument the device is mounted read\-only (filesystem type probed by
-\fBmount\fR(8)) and the program keeps serving in the foreground; SIGINT or SIGTERM unmounts and detaches, leaving nothing behind. A missing mountpoint is created automatically; a failing mount (unmountable filesystem, unusable mountpoint) detaches the device and exits non\-zero.
+\fBmount\fR(8)) and the program keeps serving in the foreground; SIGINT or SIGTERM unmounts and detaches, leaving nothing behind. On an interactive terminal (foreground mode), pressing \fBEsc\fR or \fBq\fR does the same, and an external unmount of the mountpoint also stops the program (as FUSE mounts do)\&. A missing mountpoint is created automatically; a failing mount (unmountable filesystem, unusable mountpoint) detaches the device and exits non\-zero.
 .PP
 Without \fIMOUNTPOINT\fR the device is only attached and its name (e\&.g\&.
 /dev/ublkb0) is printed on stdout for manual use (mount, fsck, cmp).
@@ -88,11 +88,16 @@ Self\-test mode (no root, no kernel module): streams the virtual device through 
 .RS 4
 Unmount the mountpoint (if any) with a lazy unmount (
 \fBumount2\fR(2)
-\fBMNT_DETACH\fR — the device is read\-only, so no data can be lost) and detach the device, then exit\&. Readers of a busy mount see their accesses fail; the daemon does not wait for them\&.
+\fBMNT_DETACH\fR \(em the device is read\-only, so no data can be lost) and detach the device, then exit\&. Readers of a busy mount see their accesses fail; the daemon does not wait for them\&.
+.RE
+.PP
+\fBEsc\fR, \fBq\fR (foreground, interactive terminal only)
+.RS 4
+Same as SIGINT\&. The terminal is switched to a light raw mode (Ctrl\-C still works); the original terminal settings are restored on exit\&. Not active with \fB\-\-detach\fR \(em use \fBkill \-TERM <pid>\fR there\&.
 .RE
 .SH "EXAMPLES"
 .PP
-Mount an image and work with it in the foreground (Ctrl\-C unmounts and detaches):
+Mount an image and work with it in the foreground (Ctrl\-C, Esc or q unmounts and detaches):
 .sp
 .if n \{\
 .RS 4

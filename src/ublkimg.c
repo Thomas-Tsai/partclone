@@ -47,6 +47,8 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#include <poll.h>
+#include <termios.h>
 
 #include <ublksrv.h>
 #include <ublksrv_utils.h>
@@ -66,6 +68,17 @@ static const char *g_mountpoint;
 static volatile sig_atomic_t g_mounted;
 static volatile sig_atomic_t g_stopping;
 static char g_devnode[64];
+static dev_t g_mount_dev;
+
+/*
+ * Foreground interactive mode: the terminal is put in a light raw
+ * mode (no ICANON/ECHO, ISIG kept so Ctrl-C still works) so that Esc
+ * or 'q' quits without Enter, and an unmount by someone else stops
+ * the daemon like FUSE does.
+ */
+static struct termios g_saved_tio;
+static int g_tio_raw;
+static pthread_t g_watch_thread;
 
 static void info_usage(void)
 {
@@ -74,8 +87,9 @@ static void info_usage(void)
 		    "       partclone.ublkimg -T IMAGE REFERENCE_RAW (self-test)\n"
 		    "\n"
 		    "  IMAGE [MOUNTPOINT]  attach the image as a read-only ublk block device;\n"
-		    "                      with MOUNTPOINT, mount it read-only, serve in the\n"
-		    "                      foreground, unmount and detach on SIGINT/SIGTERM\n"
+		    "                      with MOUNTPOINT, mount it read-only and serve in\n"
+		    "                      the foreground; stop with SIGINT/SIGTERM, Esc or\n"
+		    "                      'q' on a tty, or by unmounting the mountpoint\n"
 		    "  --detach            daemonize after attaching/mounting; stop with\n"
 		    "                      kill -TERM <pid>\n"
 		    "  without MOUNTPOINT  attach only, print /dev/ublkbN on stdout\n"
@@ -276,6 +290,68 @@ static void sig_handler(int sig)
 	(void)sig;
 }
 
+static void restore_termios(void)
+{
+	if (g_tio_raw)
+		tcsetattr(STDIN_FILENO, TCSANOW, &g_saved_tio);
+	g_tio_raw = 0;
+}
+
+/* request a stop from a worker thread: reuse the signal path */
+static void request_stop(const char *why)
+{
+	fprintf(stderr, "partclone.ublkimg: %s\n", why);
+	kill(getpid(), SIGINT);
+}
+
+/*
+ * Watch stdin (tty) and the mountpoint while serving:
+ *  - Esc or 'q'          -> stop (foreground interactive quit)
+ *  - mountpoint unmounted -> stop (FUSE-like auto exit)
+ * EOF on stdin does NOT stop — daemon mode redirects stdin to
+ * /dev/null and scriptability must not be broken.
+ */
+static void *stdin_watch_fn(void *arg)
+{
+	while (!g_stopping) {
+		struct pollfd pfd = { .fd = STDIN_FILENO, .events = POLLIN };
+		struct stat st;
+		uint8_t buf[16];
+		ssize_t n;
+
+		if (poll(&pfd, 1, 500) <= 0)
+			goto check_mount;
+		n = read(STDIN_FILENO, buf, sizeof(buf));
+		if (n <= 0)
+			goto check_mount;
+		if (buf[0] == 0x1b) {
+			/* lone Esc stops; a key escape sequence does not */
+			if (n > 1)
+				continue;
+			if (poll(&pfd, 1, 50) > 0 &&
+			    read(STDIN_FILENO, buf, sizeof(buf)) > 0)
+				continue;
+			request_stop("Esc pressed, stopping");
+			break;
+		}
+		if (buf[0] == 'q' || buf[0] == 'Q') {
+			request_stop("q pressed, stopping");
+			break;
+		}
+check_mount:
+		if (g_mount_dev && stat(g_mountpoint, &st) == 0) {
+			if (st.st_dev != g_mount_dev) {
+				request_stop("mountpoint no longer mounted, stopping");
+				break;
+			}
+		} else if (g_mount_dev && errno == ENOENT) {
+			request_stop("mountpoint removed, stopping");
+			break;
+		}
+	}
+	return NULL;
+}
+
 static void *ublkimg_io_handler_fn(void *data)
 {
 	struct ublkimg_queue_info *info = data;
@@ -384,6 +460,12 @@ static int ublkimg_io_handler(struct ublksrv_ctrl_dev *ctrl_dev)
 			goto out;
 		}
 		g_mounted = 1;
+		{
+			struct stat st;
+
+			if (stat(g_mountpoint, &st) == 0)
+				g_mount_dev = st.st_dev;
+		}
 		fprintf(stderr,
 			"partclone.ublkimg: %s mounted at %s (read-only)\n",
 			g_devnode, g_mountpoint);
@@ -393,6 +475,13 @@ static int ublkimg_io_handler(struct ublksrv_ctrl_dev *ctrl_dev)
 	fflush(stdout);
 
 out:
+	/*
+	 * Every path reaching here has issued STOP_DEV (error paths do
+	 * it explicitly; the serving path arrives after the signal
+	 * handler).  Mark stopping so the queue-join timeout below and
+	 * the stdin watcher wind down.
+	 */
+	g_stopping = 1;
 	for (i = 0; i < dinfo->nr_hw_queues; i++) {
 		/*
 		 * While serving, block here until the thread exits —
@@ -416,6 +505,7 @@ out:
 				fprintf(stderr,
 					"partclone.ublkimg: queue %d did not stop, exiting\n",
 					i);
+				restore_termios();
 				_exit(0);
 			}
 		}
@@ -615,12 +705,36 @@ int main(int argc, char *argv[])
 		freopen("/dev/null", "r", stdin);
 		freopen("/dev/null", "w", stdout);
 		freopen("/dev/null", "w", stderr);
+	} else if (g_mountpoint && isatty(STDIN_FILENO)) {
+		/*
+		 * Foreground interactive: quit on Esc/q, and stop when
+		 * the mountpoint is unmounted.  Keep ISIG so Ctrl-C
+		 * still raises SIGINT normally.
+		 */
+		struct termios tio;
+
+		if (tcgetattr(STDIN_FILENO, &tio) == 0) {
+			g_saved_tio = tio;
+			tio.c_lflag &= ~(ICANON | ECHO);
+			tio.c_cc[VMIN] = 0;
+			tio.c_cc[VTIME] = 0;
+			if (tcsetattr(STDIN_FILENO, TCSANOW, &tio) == 0) {
+				g_tio_raw = 1;
+				atexit(restore_termios);
+			}
+		}
+		if (pthread_create(&g_watch_thread, NULL,
+				   stdin_watch_fn, NULL))
+			g_watch_thread = pthread_self();
 	}
 
 	r = ublkimg_io_handler(dev);
 	if (r < 0)
 		log_mesg(0, 1, 1, opt.debug, "io_handler failed: %d (%s)\n",
 			 r, strerror(-r));
+
+	if (g_tio_raw && !pthread_equal(g_watch_thread, pthread_self()))
+		pthread_join(g_watch_thread, NULL);
 
 	ublksrv_ctrl_del_dev(dev);
 	ublksrv_ctrl_deinit(dev);
