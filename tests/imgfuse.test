@@ -4,9 +4,111 @@ set -e
 . "$(dirname "$0")"/_common
 fs="ext4"
 ptlfs="../src/partclone.extfs"
+ptlimgfuse="../src/partclone.imgfuse"
+ptlublkimg="../src/partclone.ublkimg"
+mnt=/tmp/mnt
+mnt_ublk=/tmp/mnt_ublk
 mkfs=$(_findmkfs $fs)
 dd_count=$((normal_size/2))
-echo -e "Ncurses test"
+echo -e "imgfuse and ublkimg test"
+echo -e "====================\n"
+
+# Every file the imgfuse view exposes is named after its run's byte
+# offset (32-digit hex) and holds that region of the virtual device:
+# verify each one byte-for-byte against the source raw.
+_check_runs(){
+    local mntdir=$1
+    local f off size
+    for f in "$mntdir"/*; do
+        off=$((16#$(basename "$f")))
+        size=$(stat -c %s "$f")
+        dd if="$raw" of=/tmp/_run_ref bs=4M iflag=skip_bytes,count_bytes skip=$off count=$size status=none
+        cmp /tmp/_run_ref "$f"
+    done
+    rm -f /tmp/_run_ref
+}
+
+# verify the pid is still a partclone.ublkimg process (kill -0 alone
+# can hit a recycled pid)
+_daemon_alive(){
+    tr '\0' ' ' < "/proc/$1/cmdline" 2>/dev/null | grep -q partclone.ublkimg
+}
+
+# ublk round. Round 1 attaches without mounting so the device can be
+# byte-compared against the raw: after a filesystem is mounted
+# read-only, jbd2 updates the journal superblock in the block device
+# page cache even though the write itself fails on the read-only
+# device (standard Linux ro-mount behavior, loop devices behave the
+# same), so a post-mount device cmp would false-fail. Round 2 is the
+# one-shot mount: verify the filesystem reads end to end, then stop.
+_ublk_round(){
+    local imgf=$1
+    local out dev pid i
+    if [ ! -e /dev/ublk-control ]; then
+        echo -e "ublk not available on this kernel, skip"
+        return 0
+    fi
+    if [ ! -x $ptlublkimg ]; then
+        echo -e "partclone.ublkimg not built, skip"
+        return 0
+    fi
+
+    echo -e "\nublk attach (no mount), verify device against raw\n"
+    _ptlbreak
+    out=$($ptlublkimg --detach $imgf)
+    _check_return_code
+    echo -e "$out\n"
+    dev=$(echo "$out" | sed -n 's/.*: \(\/dev\/ublkb[0-9]*\) .*/\1/p')
+    pid=$(echo "$out" | sed -n 's/.*pid \([0-9]*\).*/\1/p')
+    if [ -z "$dev" ] || [ -z "$pid" ]; then
+        echo -e "ublk attach did not report device/pid\n"
+        exit 1
+    fi
+    echo -e "    cmp $dev $raw\n"
+    _ptlbreak
+    cmp $dev $raw
+    echo -e "    stop daemon $pid and verify cleanup\n"
+    _ptlbreak
+    kill -TERM $pid
+    for i in $(seq 1 60); do
+        [ ! -e "$dev" ] && ! _daemon_alive $pid && break
+        sleep 0.25
+    done
+    if [ -e "$dev" ] || _daemon_alive $pid; then
+        echo -e "ublk cleanup failed (device/daemon still around)\n"
+        exit 1
+    fi
+
+    echo -e "\nublk one-shot mount and read the filesystem\n"
+    _ptlbreak
+    if mount | grep -q " $mnt_ublk "; then
+        echo -e "stale mount at $mnt_ublk, abort\n"
+        exit 1
+    fi
+    mkdir -p $mnt_ublk
+    out=$($ptlublkimg --detach $imgf $mnt_ublk)
+    _check_return_code
+    echo -e "$out\n"
+    dev=$(echo "$out" | sed -n 's/.*: \(\/dev\/ublkb[0-9]*\) mounted.*/\1/p')
+    pid=$(echo "$out" | sed -n 's/.*pid \([0-9]*\).*/\1/p')
+    if [ -z "$dev" ] || [ -z "$pid" ]; then
+        echo -e "ublk mount did not report device/pid\n"
+        exit 1
+    fi
+    tar -C $mnt_ublk -cf /dev/null .
+    kill -TERM $pid
+    for i in $(seq 1 60); do
+        ! mount | grep -q " $mnt_ublk " && [ ! -e "$dev" ] && ! _daemon_alive $pid && break
+        sleep 0.25
+    done
+    if [ -e "$dev" ] || mount | grep -q " $mnt_ublk " || _daemon_alive $pid; then
+        echo -e "ublk cleanup failed (device/mount/daemon still around)\n"
+        exit 1
+    fi
+    rmdir $mnt_ublk
+}
+
+echo -e "imgfuse and ublkimg test"
 echo -e "====================\n"
 echo -e "\ncreate raw file $raw\n"
 _ptlbreak
@@ -19,6 +121,23 @@ echo -e "    mkfs.$fs `eval echo "$"mkfs_option_for_$fs""` $raw\n"
 _ptlbreak
 $mkfs `eval echo "$"mkfs_option_for_$fs""` $raw
 
+echo -e "\nclone $raw to $img with the default checksum\n"
+[ -f $img ] && rm $img
+echo -e "    $ptlfs -d -N -s $raw -O $img -F -L $logfile\n"
+_ptlbreak
+$ptlfs -d -c -s $raw -O $img -F -L $logfile
+_check_return_code
+
+echo -e "\nFUSE mount image (run view)\n"
+echo -e "   $ptlimgfuse $img $mnt/\n"
+mkdir -p $mnt
+$ptlimgfuse $img $mnt/
+ls -l $mnt/
+_check_runs $mnt
+fusermount -u $mnt
+
+_ublk_round $img
+
 enable_xxhash=$(_check_xxhash)
 if [[ $enable_xxhash == 1 ]]; then
     echo -e "\nclone $raw to $img with -a 2(XXH64)\n"
@@ -28,13 +147,16 @@ if [[ $enable_xxhash == 1 ]]; then
     $ptlfs -d -c -s $raw -O $img -F -L $logfile -a 2 -k 17
     _check_return_code
 
-    echo -e "\nFUSE mount image\n"
-    echo -e "   ../src/partclone.imgfuse $img /tmp/mnt/\n"
-    mkdir -p /tmp/mnt
-    ../src/partclone.imgfuse $img /tmp/mnt/
-    ls -l /tmp/mnt/
-    fusermount -u /tmp/mnt
-    rm -f $img $logfile $md5
+    echo -e "\nFUSE mount image (run view)\n"
+    echo -e "   $ptlimgfuse $img $mnt/\n"
+    mkdir -p $mnt
+    $ptlimgfuse $img $mnt/
+    ls -l $mnt/
+    _check_runs $mnt
+    fusermount -u $mnt
+
+    echo -e "\nublk round on the XXH64 image\n"
+    _ublk_round $img
 
     echo -e "\nclone $raw to $img with -a 3(XXH128)\n"
     [ -f $img ] && rm $img
@@ -43,17 +165,17 @@ if [[ $enable_xxhash == 1 ]]; then
     $ptlfs -d -c -s $raw -O $img -F -L $logfile -a 3 -k 17
     _check_return_code
 
-    echo -e "\nFUSE mount image\n"
-    echo -e "   ../src/partclone.imgfuse $img /tmp/mnt/\n"
-    mkdir -p /tmp/mnt
-    ../src/partclone.imgfuse $img /tmp/mnt/
-    ls -l /tmp/mnt/
-    fusermount -u /tmp/mnt
+    echo -e "\nFUSE mount image (run view)\n"
+    echo -e "   $ptlimgfuse $img $mnt/\n"
+    mkdir -p $mnt
+    $ptlimgfuse $img $mnt/
+    ls -l $mnt/
+    _check_runs $mnt
+    fusermount -u $mnt
 fi
 
 echo -e "\nclear tmp files $img $raw $logfile $md5\n"
 _ptlbreak
 rm -f $img $raw $logfile $md5
-rm -r /tmp/mnt
-
-
+rm -r $mnt
+rmdir $mnt_ublk 2>/dev/null || true

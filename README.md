@@ -26,6 +26,8 @@ We made some utilities:
 * partclone.restore
 * partclone.chkimg
 * partclone.dd
+* partclone.imgfuse
+* partclone.ublkimg
 ...
 
 Basic Usage:
@@ -49,6 +51,14 @@ Basic Usage:
  - check image
 
     `partclone.chkimg -s sda1.img`
+
+ - mount an image as a read-only block device (no restore; kernel 6.0+, libublksrv)
+
+    `partclone.ublkimg sda1.img /mnt/pt`
+
+ - expose the used-block runs of an image as files (bittorrent block view)
+
+    `partclone.imgfuse sda1.img /mnt/pt`
 
 Limitations:
 

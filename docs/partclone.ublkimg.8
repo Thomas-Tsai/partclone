@@ -1,0 +1,157 @@
+'\" t
+.\"     Title: PARTCLONE.UBLKIMG
+.\"    Author: Thomas Tsai <thomas@clonezilla.org>
+.\"      Date: 12/23/2026
+.\"    Manual: Partclone User Manual
+.\"    Source: partclone.ublkimg
+.\"  Language: English
+.\"
+.TH "PARTCLONE\&.UBLKIMG" "8" "12/23/2026" "partclone\&.ublkimg" "Partclone User Manual"
+.\" -----------------------------------------------------------------
+.\" * Define some portability stuff
+.\" -----------------------------------------------------------------
+.\" ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+.\" http://bugs.debian.org/507673
+.\" http://lists.gnu.org/archive/html/groff/2009-02/msg00013.html
+.\" ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+.ie \n(.g .ds Aq \(aq
+.el       .ds Aq '
+.\" -----------------------------------------------------------------
+.\" * set default formatting
+.\" -----------------------------------------------------------------
+.\" disable hyphenation
+.nh
+.\" disable justification (adjust text to left margin only)
+.ad l
+.\" -----------------------------------------------------------------
+.\" * MAIN CONTENT STARTS HERE *
+.\" -----------------------------------------------------------------
+.SH "NAME"
+partclone.ublkimg \- expose a partclone image as a read-only ublk block device
+.SH "SYNOPSIS"
+.HP \w'\fBpartclone\&.ublkimg\fR\ 'u
+\fBpartclone\&.ublkimg\fR [[\fB\-q\fR\ |\ \fB\-\-queues\fR]\ \fINR_QUEUES\fR] [[\fB\-b\fR\ |\ \fB\-\-bufkb\fR]\ \fIMAX_IO_BUF_KB\fR] [[\fB\-d\fR\ |\ \fB\-\-dev\-id\fR]\ \fIDEV_ID\fR] [\fB\-\-detach\fR] \fIIMAGE\fR [\fIMOUNTPOINT\fR]
+.HP
+\fBpartclone\&.ublkimg\fR \fB\-T\fR \fIIMAGE\fR \fIREFERENCE_RAW\fR
+.SH "DESCRIPTION"
+.PP
+\fBpartclone\&.ublkimg\fR
+maps an existing partclone image to a read-only block device through the kernel ublk (user\- and space block device) driver, with no restore step: arbitrary byte ranges of the virtual device are served straight from the image by the shared partclone mapping core (used\-block ordinal index, checksum\-aware segmentation, hole zero\-fill).
+.PP
+With a \fIMOUNTPOINT\fR argument the device is mounted read\-only (filesystem type probed by
+\fBmount\fR(8)) and the program keeps serving in the foreground; SIGINT or SIGTERM unmounts and detaches, leaving nothing behind. A missing mountpoint is created automatically; a failing mount (unmountable filesystem, unusable mountpoint) detaches the device and exits non\-zero.
+.PP
+Without \fIMOUNTPOINT\fR the device is only attached and its name (e\&.g\&.
+/dev/ublkb0) is printed on stdout for manual use (mount, fsck, cmp).
+.PP
+The image is never modified: the device is created read\-only and writes fail with EIO\&. Mounting it read\-write is not possible\&.
+.SH "OPTIONS"
+.PP
+\fBIMAGE\fR
+.RS 4
+A partclone image file, uncompressed and made from a single volume (v1 or v2 format)\&.
+.RE
+.PP
+\fIMOUNTPOINT\fR
+.RS 4
+Directory to mount the read\-only filesystem on; created if missing\&.
+.RE
+.PP
+\fB\-q\fR \fINR_QUEUES\fR, \fB\-\-queues\fR \fINR_QUEUES\fR
+.RS 4
+Number of ublk hardware queues (default 4)\&.
+.RE
+.PP
+\fB\-b\fR \fIMAX_IO_BUF_KB\fR, \fB\-\-bufkb\fR \fIMAX_IO_BUF_KB\fR
+.RS 4
+Maximum per\-request IO buffer in KiB (default 512, i\&.e\&. 512 KiB)\&.
+.RE
+.PP
+\fB\-d\fR \fIDEV_ID\fR, \fB\-\-dev\-id\fR \fIDEV_ID\fR
+.RS 4
+Request a specific ublk device id instead of the next free one\&.
+.RE
+.PP
+\fB\-\-detach\fR
+.RS 4
+Daemonize after attaching/mounting: the command reports the device, mountpoint and daemon pid once the mount is up and returns to the shell; stop the daemon with
+\fBkill \-TERM\fR \fIpid\fR\&.
+.RE
+.PP
+\fB\-T\fR \fIIMAGE\fR \fIREFERENCE_RAW\fR
+.RS 4
+Self\-test mode (no root, no kernel module): streams the virtual device through the mapping core in mixed chunk sizes and byte\-compares it against a reference raw file\&. Exit status 0 on a full match\&.
+.RE
+.SH "SIGNALS"
+.PP
+\fBSIGINT\fR, \fBSIGTERM\fR
+.RS 4
+Unmount the mountpoint (if any) with a lazy unmount (
+\fBumount2\fR(2)
+\fBMNT_DETACH\fR — the device is read\-only, so no data can be lost) and detach the device, then exit\&. Readers of a busy mount see their accesses fail; the daemon does not wait for them\&.
+.RE
+.SH "EXAMPLES"
+.PP
+Mount an image and work with it in the foreground (Ctrl\-C unmounts and detaches):
+.sp
+.if n \{\
+.RS 4
+.\}
+.nf
+partclone\&.ublkimg sda1\&.img /mnt/pt
+.fi
+.if n \{\
+.RE
+.\}
+.PP
+Same, but the command returns to the shell after mounting:
+.sp
+.if n \{\
+.RS 4
+.\}
+.nf
+partclone\&.ublkimg \-\-detach sda1\&.img /mnt/pt
+kill \-TERM <pid>      # when done
+.fi
+.if n \{\
+.RE
+.\}
+.PP
+Attach only and use the device manually:
+.sp
+.if n \{\
+.RS 4
+.\}
+.nf
+partclone\&.ublkimg sda1\&.img          # prints /dev/ublkb0
+fsck \-n /dev/ublkb0
+cmp /dev/ublkb0 /dev/sda1
+.fi
+.if n \{\
+.RE
+.\}
+.PP
+Verify the mapping core against a known\-good copy without root:
+.sp
+.if n \{\
+.RS 4
+.\}
+.nf
+partclone\&.ublkimg \-T sda1\&.img sda1\&.raw
+.fi
+.if n \{\
+.RE
+.\}
+.SH "REQUIREMENTS"
+.PP
+Root privileges (or CAP_SYS_ADMIN), a kernel built with
+\fBCONFIG_BLK_DEV_UBLK\fR (6\&.0+), and libublksrv\&. Like every partclone utility the program writes its log to
+/var/log/partclone\&.log\&.
+.SH "NOTES"
+.PP
+Mounting a filesystem read\-only may still update its journal superblock in the block device page cache: the update write fails on the read\-only device, but the modified page stays cached, so a device\-level comparison taken
+\fIafter\fR
+mounting can differ from the image for that one block. This is standard Linux read\-only\-mount behavior (loop devices behave the same); the image file itself is never modified. Compare the device before mounting, or compare the mounted files instead.
+.SH "SEE ALSO"
+.PP
+\fBpartclone.imgfuse\fR(8), \fBpartclone.restore\fR(8), \fBpartclone\fR(8), \fBmount\fR(8), \fBumount2\fR(2)

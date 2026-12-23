@@ -32,6 +32,7 @@ AC_ARG_ENABLE([all],
 AM_CONDITIONAL(ENABLE_ALL, test "$enable_all" = yes)
 if test "$enable_all" = "yes"; then
 enable_fuse="yes"
+enable_ublk="yes"
 enable_xfs="yes"
 enable_extfs="yes"
 enable_reiserfs="yes"
@@ -142,6 +143,20 @@ AC_COMPUTE_INT([fuse_version_minor], [FUSE_MINOR_VERSION], [[
     AC_MSG_FAILURE([fuse3/fuse.h: could not determine 'FUSE_MINOR_VERSION' value]))
 fuse_version="${fuse_version_major}.${fuse_version_minor}"
 AC_MSG_RESULT([$fuse_version])
+fi
+
+##ublk##
+AC_ARG_ENABLE([ublk],
+    AS_HELP_STRING(
+        [--enable-ublk],
+        [enable partclone.ublkimg, mount image file as read-only ublk block device])
+)
+AM_CONDITIONAL(ENABLE_UBLK, test "$enable_ublk" = yes)
+if test "$enable_ublk" = "yes"; then
+AS_MESSAGE([checking  for libublksrv Library and Header files ... ...])
+    PKG_CHECK_MODULES([UBLKSRV], [ublksrv], [],
+        [AC_MSG_ERROR([libublksrv not found. Build and install ublksrv from source (https://github.com/ublk-org/ublksrv); it is not packaged yet.])])
+    ublkcfg=`pkg-config --cflags --libs ublksrv`
 fi
 
 AC_CHECK_LIB([pthread], [pthread_create], [], AC_MSG_ERROR([*** pthread library (libpthread) not found]))

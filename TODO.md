@@ -32,6 +32,19 @@ from the discussion:
   with a new mandate, "盡可能優先選用高效能方式": prefer the faster
   option wherever there is a choice (see design pt 9 and the
   Phase 0 gate).
+- Direction update (2026-12-23): Phase 0 is now ublk-first — build
+  a ublk frontend and benchmark it head-to-head ("PK") against
+  allvpv/partclone-nbd (the existing NBD implementation; see the
+  prior-art notes in Phase 0). The old imgfuse is excluded from
+  any comparison: it is a block-run browser that cannot run the
+  tar/fsck workload at all, and its slowness is a known O(n)-scan
+  bug, not an architectural property.
+- Gate result (2026-12-23): Phase 0 executed and the gate passed —
+  ublk is the chosen frontend. End-to-end (partclone image → ublk
+  device) reaches 95% of the plain-loop ceiling on 4K random reads
+  and ~2.75× allvpv NBD IOPS; attach is 0.06 s vs 2.02 s
+  `--restore_raw_file` with no temp copy. Numbers, caveats and
+  libublksrv gotchas: image-mount-PHASE0_RESULTS.md.
 
 Current state: `partclone.imgfuse` (src/fuseimg.c, built with
 `--enable-fuse`, fuse3) exposes each contiguous run of used blocks as
@@ -100,9 +113,10 @@ handles bit/byte modes, BM_NONE, and the legacy big-endian layout
 4. **Thread safety**: libfuse3 runs a multithreaded loop by default;
    keep handlers stateless (globals const after init, `pread` instead
    of `read`, no logging from handlers).
-5. **Legacy bt view**: keep today's per-run file listing behind
-   `--bt-files` (default off) until Clonezilla usage is confirmed
-   (see open questions).
+5. **Legacy bt view**: decision 2026-12-23 — the per-run file
+   listing *is* imgfuse's product view (bittorrent block delivery);
+   it stays the default with no gate flag. The image-mount job
+   belongs to the ublk frontend (steps 4-5).
 6. **Error handling**: restore the commented-out checks for
    `open()`, `pc_alloc_bitmap()` and `load_image_desc()` failures;
    sniff gzip/xz/zstd/bzip2/lzo magic before parsing to select the
@@ -147,60 +161,220 @@ handles bit/byte modes, BM_NONE, and the legacy big-endian layout
      request;
    - keep handlers stateless and lock-free (pt 4) so the
      multithreaded fuse loop scales;
-   - evaluate frontends beyond FUSE+loop: NBD (one less stacking
-     layer, mounts /dev/nbdX directly) and ublk (kernel ≥ 6.x,
-     io_uring-based, zero-copy) — pick per the Phase 0 numbers.
+    - evaluate frontends beyond FUSE+loop: NBD (one less stacking
+      layer, mounts /dev/nbdX directly) and ublk (kernel ≥ 6.x,
+      io_uring-based, zero-copy) — picked per the Phase 0 numbers
+      (2026-12-23): ublk, with FUSE+loop kept as the portable
+      fallback.
 
 ### Steps
 
-Phase 0 — nbdkit prototype and perf gate (one day, before touching
-src/fuseimg.c; answers "is this worth building at all"):
+Phase 0 — ublk-vs-NBD experiment and perf gate (revised 2026-12-23
+to ublk-first; before touching src/fuseimg.c; answers "is this
+worth building at all" and "which frontend"):
 
-1. Throwaway prototype, no partclone changes: `nbdkit file
-   file=img.gz --filter=gzip [--filter=cache]` already proves
-   random access over a compressed stream; add a small nbdkit C
-   filter (or inline `nbdkit cc` plugin that also absorbs the
-   decompression) implementing the header/bitmap parse, prefix-sum
-   ordinal and read segmentation on the decompressed stream, and
-   export a loop-mountable /dev/nbdX.
-2. Measure, for uncompressed and gzip inputs: `dd` sequential
-   throughput, `tar` extraction and read-only fsck through the
-   mount, against `--restore_raw_file` + plain reads as the
-   baseline — this retires (or confirms) the "too slow to use"
-   reputation with numbers.
-3. Decision gate: if the numbers are hopeless, stop here — a valid
-   outcome for an exploratory item; if FUSE+loop rather than the
-   mapping is the bottleneck, plan the NBD/ublk frontend (pt 9)
-   for the real implementation.
+Prior art (investigated 2026-12-23):
 
-Phase 1 — FUSE rework, uncompressed single volume:
+- allvpv/partclone-nbd (2015-16, MIT, dormant since 2021-02): NBD
+  export of uncompressed single-file v1/v2 images; already
+  implements the prefix-sum cache, checksum offset math and the
+  NTFS tail; stateful single-threaded design; duplicate header
+  parser (will drift from partclone core). Used by Rescuezilla
+  Image Explorer (their PR#4, 2021). No compression, no split
+  volumes — our target scope is exactly the missing part.
+- tjjh89017/partclone-nbd (2021, LGPL, WIP skeleton): nbdkit-filter
+  approach, one 6 KB file; not usable as-is but independently
+  validates the Phase 0 filter design.
+- nazdridoy/partclone-nbd-git (2025, AUR): packaging of allvpv's —
+  evidence of ongoing downstream use.
 
-4. Restructure src/fuseimg.c per the design above (new `getattr`/
-   `readdir`/`open`/`read`; delete `pathtoblock`/`get_file_size`/
-   `read_block_data`/`read_blocks_data` from the default path, keep
-   them for `--bt-files`).
-5. Wire `-o` FUSE option passthrough (verify the argv swap at
-   src/fuseimg.c:288-291 still allows e.g. `-o allow_other`).
-6. Add docs/partclone.imgfuse.xml (no manpage exists today) and hook
-   it into the docs build; mention the mount workflow in README.
-7. Extend tests/imgfuse.test (already in CI via
-   .github/workflows/manual-on-host.yml:31-33).
+Experiment:
+
+1. NBD side of the PK costs zero code: build
+   allvpv/partclone-nbd unchanged.
+2. Build a ublk daemon against libublksrv (build from source; not
+   packaged in Debian trixie) with a clean stateless mapping core
+   (prefix-sum ordinal, `pread`, checksum-boundary segmentation —
+   design pts 1-3). The mapping core carries forward into the real
+   implementation, so the prototype is not throwaway. Dev kernel
+   is 6.12 (ublk_drv present); zero-copy needs 6.15+, so ublk
+   numbers here are a conservative lower bound.
+3. PK matrix (same machine, cold page cache between runs,
+   uncompressed single-file image):
+   - transport only: ublksrv loop target vs `nbdkit file` on the
+     raw file (isolates frontend overhead from mapping code);
+   - end-to-end: our ublk partclone daemon vs allvpv
+     partclone-nbd on the same partclone image;
+   - ceiling: plain loop on the raw file;
+   - baseline: `--restore_raw_file` + loop (cold, restore time
+     included).
+   Workload: `dd` sequential, `tar` extraction, read-only fsck,
+   random 4K (fio if available).
+4. Decision gate: pick the product frontend from the numbers
+   (ublk vs NBD vs FUSE+loop); if end-to-end is hopeless against
+   the raw-loop ceiling, stop — a valid outcome for an exploratory
+   item.
+5. Compressed case (follow-up, still required — no prior art
+   covers random access over a compressed partclone stream):
+   `nbdkit file file=img.gz --filter=gzip` plus a small nbdkit
+   filter implementing header/bitmap parse, prefix-sum ordinal and
+   read segmentation on the decompressed stream.
+
+Result (2026-12-23): gate passed; frontend = ublk. Prototype
+`pc_ublk` (mapping core, ~600 lines) verified byte-identical
+against `partclone.restore` output for the crc32 (4/256) and XXH64
+(8/17) checksum layouts — mixed 4K..1M read sizes, misaligned
+offsets, whole 2 GiB — then benchmarked on a 2 GiB ext4 image
+(371 MiB partclone, cold cache per workload):
+
+- end-to-end vs ceiling: 91.0k vs 95.4k IOPS on 4K randread qd32
+  (95% of plain loop); sequential workloads tied with the ceiling
+  (tar 0.45 s both, dd 2.0 vs 2.2 GB/s);
+- vs allvpv partclone-nbd: 2.75× IOPS (91.0k vs 33.1k) and 3.6×
+  sequential bandwidth (5665 vs 1569 MiB/s);
+- attach 0.06 s including full image parse + index build, vs
+  2.02 s `--restore_raw_file`, and no 2 GiB temp copy;
+- transport-only references bracket it: ublk loop target 55.8k
+  (direct IO — page-cache serving of images that fit in RAM is
+  the end-to-end advantage), plain losetup 95.4k (buffered
+  ceiling).
+
+Steps 1-4 done; step 5 (compressed) still open. Full record with
+caveats and gotchas: image-mount-PHASE0_RESULTS.md.
+
+Phase 1 — frontend rework, uncompressed single volume. Gate
+decision 2026-12-23: ublk is the product frontend; FUSE becomes
+the portable fallback (no ublk / no-privilege environments) and
+keeps its rework below:
+
+4. DONE 2026-12-23. Fold the verified mapping core out of the Phase 0
+   prototype (pc_ublk.c: `pc_map_init`/`pc_read` — prefix-sum ordinal,
+   `pread`, checksum-boundary segmentation, hole zero-fill) into
+   src/ as the mapping library of design pt 9, reusing partclone
+   core's `load_image_desc`/`load_image_bitmap` instead of a
+   duplicate header parser (the allvpv lesson).
+   → src/pcmap.{c,h} (`pc_map_open`/`pc_map_read`/`pc_map_close`,
+   4KiB-chunk prefix-sum index, PART_BITS_PER_LONG-portable popcount).
+   Caveat: partclone.h/bitmap.h/torrent_helper.h carry no include
+   guards — consumers must include them exactly once (pcmap.h pulls
+   them in; pcmap.c/ublkimg.c include pcmap.h only). Self-test
+   (`partclone.ublkimg -T`) byte-compares the virtual device against
+   the reference raw for both crc32 and XXH64 images: 2 GiB, 0
+   mismatches.
+5. DONE 2026-12-23 (root ublk attach verified). Ship the read-only
+   ublk frontend binary on top of it (lib embedded rather than the
+   stock ublk CLI — attach 0.06 s vs 0.34 s; naming per the open
+   question below).
+   → src/ublkimg.c builds `partclone.ublkimg` behind
+   `--enable-ublk` (also set by `--enable-all`), PKG_CHECK_MODULES
+   ublksrv; `-q/-b/-d` tune queues/buf/dev-id, `-T` runs the
+   self-test, one-line image summary on stderr, `/dev/ublkbN` on
+   stdout, SIGTERM/SIGINT stop, run dir auto-created 01777.
+   Root round (crc32 4/256 + XXH64 8/17 images, both 2 GiB):
+   cmp vs source raw PASS, read-only mount OK, fsck clean (used
+   blocks match header), tar full read OK, SIGTERM detach clean.
+   Perf sanity 4K randread qd32 direct: 87.9k IOPS (prototype
+   91.0k, loop ceiling 95.4k).
+   One-shot CLI (2026-12-23): `partclone.ublkimg [--detach] IMAGE
+   [MOUNTPOINT]` — with MOUNTPOINT the tool attaches, mounts
+   read-only via /bin/mount (libmount probes the fs type), serves
+   in the foreground and unmounts + detaches on SIGINT/SIGTERM
+   (umount2, EBUSY → MNT_DETACH lazy); a missing mountpoint is
+   auto-created; mount failure detaches and exits non-zero leaving
+   nothing behind. `--detach` daemonizes after ctrl_add_dev (the
+   child owns start_dev), the parent reports device + mountpoint +
+   pid once the mount is up and exits; stop with kill -TERM <pid>
+   (a lazily-unmounted busy mount delays daemon exit until the
+   last holder closes — lazy semantics, observed and fine). Bare
+   IMAGE form unchanged (attach only). Verified: foreground
+   mount/read/SIGINT cycle, --detach round, EBUSY lazy unmount,
+   mount-fail path (file as mountpoint), bare-IMAGE cmp — all
+   clean.
+   Note: libublksrv 1.10's ublksrv.pc lacks `-I${includedir}` /
+   `-L${libdir}` — fixed in the experiment prefix
+   (/tmp/opencode/partclone-ublk-exp/ublksrv-inst); an upstream
+   install may need the same one-line fix.
+6. DONE 2026-12-23 (scope redefined same day: the image-mount view
+   is ublk's job — step 5; imgfuse keeps the bittorrent per-run
+   view as its one and only view, no `--bt-files` flag, and the
+   rework is performance + hardening only). Rewire imgfuse onto the
+   shared mapping core: init calls `pc_map_open` (loader flow,
+   error checks and the prefix-sum index in one place), the
+   O(totalblock) per-block ordinal scan and per-4-KiB preads of
+   `read_block_data`/`read_blocks_data` are replaced by a single
+   `pc_map_read()` call, the active `printf` left the read handler
+   (FUSE loop is multithreaded), and the `open()` failure check is
+   restored. `read_block_data` is gone;
+   `pathtoblock`/`get_file_size`/`read_blocks_data` keep the bt
+   view unchanged.
+   Regression (old vs new binary over bench.pc): 6 run files,
+   `diff -r` byte-identical, listing and sizes identical, `-o ro`
+   mount serves identical bytes. Perf on the 317 MB run tail at the
+   same offset (page cache fair to both): 111 MB/s → 1.6 GB/s
+   (~14× on this 2 GiB image; the old path is O(blocks²) so the gap
+   widens with image size), full-run read 1.7 GB/s. Optional
+   fuse_buf zero-copy / `max_read` raise (design pt 9) deferred
+   until measured need.
+7. DONE 2026-12-23. `-o` passthrough verified: options placed
+   before the positional args (`partclone.imgfuse -o ro IMAGE
+   /mnt/pt`) reach fuse_main through the argv swap — mount came up
+   ro and served content identical to the default mount. No code
+   change needed.
+8. DONE 2026-12-23. New manpages docs/partclone.ublkimg.8 (one-shot
+   CLI, --detach, signals, the journal-SB note below, self-test)
+   and docs/partclone.imgfuse.8 (bt run view, FUSE option
+   passthrough), wired into docs/Makefile.am behind ENABLE_UBLK /
+   ENABLE_FUSE; README.md lists both tools with usage snippets.
+9. DONE 2026-12-23. tests/imgfuse.test extended (CI:
+   manual-on-host.yml `fuse Test`, run under sudo):
+   - every imgfuse mount now byte-verifies its run files against
+     the source raw (`_check_runs`); a default-checksum (crc32)
+     clone+mount round added before the xxhash rounds;
+   - two ublk rounds per test run, guarded on /dev/ublk-control:
+     attach-only `--detach` + cmp device vs raw (byte-exact mapping
+     regression), and one-shot mount + `tar` full read + cleanup
+     verification (device, mount and daemon all gone);
+   - two findings baked into the tooling: (1) after mounting a fs
+     read-only, jbd2 updates the journal superblock in the block
+     device page cache while the write itself fails on the
+     read-only device — a device cmp taken post-mount false-fails on
+     that one block (standard Linux ro-mount behavior, loop devices
+     alike; image untouched), so the cmp runs before mounting and
+     the behavior is documented in the manpage NOTES; (2) with no IO
+     in flight a libublksrv queue thread can linger in
+     io_uring_enter for up to UBLKSRV_IO_IDLE_SECS (20 s) after
+     STOP_DEV — partclone.ublkimg now bounds the queue joins at 3 s
+     and exits (STOP_DEV already froze+deleted the device), and
+     unmounting in the signal handler always uses umount2
+     MNT_DETACH (read-only device ⇒ nothing to flush, and it cannot
+     block on the fs's failed-journal-write retry loops); the test
+     verifies daemon liveness via /proc/<pid>/cmdline (kill -0 can
+     hit a recycled pid).
+8. Add docs (no imgfuse manpage exists today) and hook it into
+   the docs build; mention the mount workflow in README.
+9. Extend tests/imgfuse.test (already in CI via
+   .github/workflows/manual-on-host.yml:31-33) with ublk cases:
+   start the daemon over the image, cmp raw vs the ublk device,
+   loop-mount + fsck + extract (CI already runs tests under
+   sudo).
 
 Phase 2 — Clonezilla realism (split volumes + compression):
 
-8. Introduce the stream-backend interface and the volume table
-   (pts 7-8); the plain single file becomes the n=1 / plain-fd
-   case of it.
-9. Implement the gzip zran checkpoint index (xz/zstd where a native
-   index exists), the read-through cache and index persistence;
-   decide the bzip2/lzo/lrzip story (sparse-cache fallback vs
-   error).
-10. Extend tests with Clonezilla-style images (see Tests).
+10. Introduce the stream-backend interface and the volume table
+    (pts 7-8); the plain single file becomes the n=1 / plain-fd
+    case of it.
+11. Implement the gzip zran checkpoint index (xz/zstd where a native
+    index exists), the read-through cache and index persistence;
+    decide the bzip2/lzo/lrzip story (sparse-cache fallback vs
+    error).
+12. Extend tests with Clonezilla-style images (see Tests).
 
-Phase 3 — optional, driven by the Phase 0 numbers:
+Phase 3 — optional, shrunk by the Phase 0 outcome (frontend
+picked; what remains is tuning):
 
-11. NBD/ublk frontend if FUSE+loop is the bottleneck; `statfs`
-    filler; `max_read` and cache-size tuning.
+13. ublk zero-copy once 6.15+ is a valid target (the Phase 0
+    numbers are a conservative lower bound); `statfs` filler;
+    FUSE fallback tuning (`max_read`, cache sizes).
 
 ### Tests
 
@@ -213,6 +387,9 @@ Phase 3 — optional, driven by the Phase 0 numbers:
 - `mount -o loop` (or `losetup -f --show`) the virtual file, run
   read-only fsck, extract a file and `diff` it (root; CI already
   runs the test under sudo).
+- ublk frontend: start the daemon over the image and `cmp` the raw
+  against the ublk device (the Phase 0 live gate), then loop-mount
+  it for fsck/extract (sudo; same CI root run covers it).
 - Checksum variants: crc32 plus the existing XXH64/XXH128 `-k 17`
   cases.
 - Clonezilla-style compressed images: `$ptlfs -c -s $raw -O - |
@@ -238,7 +415,9 @@ Phase 3 — optional, driven by the Phase 0 numbers:
 - Performance targets: set a numeric gate before Phase 0 (e.g. "tar
   extraction within Nx of `--restore_raw_file`"); `max_read`, cache
   sizing and the NBD/ublk frontend choice all hang off those
-  numbers.
+  numbers. (Frontend answered 2026-12-23: ublk, at 95% of the loop
+  ceiling on 4K randread — image-mount-PHASE0_RESULTS.md; the
+  remaining knob is FUSE-fallback tuning.)
 - Compression coverage: which formats must random-access (gzip at
   least — the most common Clonezilla choice), and which get the
   decompress-to-sparse-cache fallback vs a hard error?
@@ -247,3 +426,6 @@ Phase 3 — optional, driven by the Phase 0 numbers:
   ratarmount's format if practical?
 - xz/zstd single-block streams have no native index — checkpoint
   scan like gzip, or cache mode?
+- Rescuezilla's Image Explorer drives allvpv/partclone-nbd's CLI
+  and output behaviour — coordinate with them before absorbing or
+  replacing that interface.

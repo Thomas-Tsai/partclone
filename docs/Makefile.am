@@ -87,6 +87,14 @@ if ENABLE_MINIX
 man_MANS += partclone.minix.8
 endif
 
+if ENABLE_FUSE
+man_MANS += partclone.imgfuse.8
+endif
+
+if ENABLE_UBLK
+man_MANS += partclone.ublkimg.8
+endif
+
 man_MANS_corporeal = \
 	partclone.8 \
 	partclone.chkimg.8 \

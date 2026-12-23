@@ -1,0 +1,75 @@
+'\" t
+.\"     Title: PARTCLONE.IMGFUSE
+.\"    Author: Thomas Tsai <thomas@clonezilla.org>
+.\"      Date: 12/23/2026
+.\"    Manual: Partclone User Manual
+.\"    Source: partclone.imgfuse
+.\"  Language: English
+.\"
+.TH "PARTCLONE\&.IMGFUSE" "8" "12/23/2026" "partclone\&.imgfuse" "Partclone User Manual"
+.\" -----------------------------------------------------------------
+.\" * Define some portability stuff
+.\" -----------------------------------------------------------------
+.\" ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+.\" http://bugs.debian.org/507673
+.\" http://lists.gnu.org/archive/html/groff/2009-02/msg00013.html
+.\" ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+.ie \n(.g .ds Aq \(aq
+.el       .ds Aq '
+.\" -----------------------------------------------------------------
+.\" * set default formatting
+.\" -----------------------------------------------------------------
+.\" disable hyphenation
+.nh
+.\" disable justification (adjust text to left margin only)
+.ad l
+.\" -----------------------------------------------------------------
+.\" * MAIN CONTENT STARTS HERE *
+.\" -----------------------------------------------------------------
+.SH "NAME"
+partclone.imgfuse \- expose the used-block runs of a partclone image as files over FUSE
+.SH "SYNOPSIS"
+.HP \w'\fBpartclone\&.imgfuse\fR\ 'u
+\fBpartclone\&.imgfuse\fR [\fIFUSE\ options\fR] \fIIMAGE\fR \fIMOUNTPOINT\fR
+.SH "DESCRIPTION"
+.PP
+\fBpartclone\&.imgfuse\fR
+mounts an existing partclone image (no restore step) and presents one pseudo\-file per maximal run of used blocks. This is the block\-delivery view used to seed BitTorrent\-style downloads of an imaged partition.
+.PP
+Each file is named after the byte offset of its run inside the virtual device, printed as a 32\-digit lowercase hexadecimal number; its size is the length of the run, and its content is that region of the virtual device. Reads are served by the same mapping core as
+\fBpartclone\&.ublkimg\fR(8)
+(used\-block ordinal index, checksum\-aware segmentation, hole zero\-fill), so the content is byte\-identical to what
+\fBpartclone\&.restore\fR(8)
+would produce for those ranges.
+.PP
+The filesystem type stored in the image does not matter; the view is pure content over the used blocks\&. The image itself is opened read\-only and never modified\&.
+.PP
+FUSE options may be passed through by placing them before the positional arguments, e\&.g\&.
+\fBpartclone\&.imgfuse \-o ro IMAGE /mnt/pt\fR; the daemon returns control to the shell once mounted and unmounts with
+\fBfusermount3\fR(1).
+.SH "EXAMPLES"
+.PP
+Mount the run view of an image:
+.sp
+.if n \{\
+.RS 4
+.\}
+.nf
+partclone\&.imgfuse sda1\&.img /mnt/pt
+ls \-l /mnt/pt
+# \-rw\-r\-\-r\-\- 1 root root 317173760 00000000000000000000000000000000
+# \-rw\-r\-\-r\-\- 1 root root  67108864 00000000000000000000000004000000
+dd if=/mnt/pt/00000000000000000000000000000000 of=run0\&.bin
+fusermount3 \-u /mnt/pt
+.fi
+.if n \{\
+.RE
+.\}
+.SH "REQUIREMENTS"
+.PP
+Root privileges (or a writable
+/var/log/partclone\&.log), FUSE 3 and
+\fBfusermount3\fR(1)\&.
+.SH "SEE ALSO"
+.PP
+\fBpartclone.ublkimg\fR(8), \fBpartclone.restore\fR(8), \fBpartclone\fR(8), \fBfusermount3\fR(1), \fBmount.fuse3\fR(8)

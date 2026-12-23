@@ -28,7 +28,9 @@
 #include <fuse3/fuse.h>
 #include <errno.h>
 
-#include "partclone.h"
+/* pcmap.h pulls in partclone.h (and bitmap.h via it); the repo's core
+ * headers carry no include guards, so include them exactly once. */
+#include "pcmap.h"
 off_t baseseek=0;
 cmd_opt opt;
 image_options    img_opt;
@@ -36,6 +38,7 @@ int dfr;                  /// file descriptor for source and target
 unsigned long   *bitmap;  /// the point for bitmap data
 file_system_info fs_info;
 char *image_file;
+static struct pc_map g_map;
 
 void info_usage(void)
 {
@@ -76,93 +79,19 @@ size_t get_file_size(unsigned long block)
 }
 
 
-size_t read_block_data(unsigned long block, char *buf, size_t size, off_t offset)
-{
-    unsigned long long used = 0;
-    unsigned long long i;
-    unsigned long int seek_crc_size = 0;
-    off_t bseek = 0;
-    size_t x = 0;
-
-    for(i = 0; i < block; ++i) {
-	if (pc_test_bit(i, bitmap, fs_info.totalblock))
-	    ++used;
-    }
-
-    if (img_opt.blocks_per_checksum) {
-	seek_crc_size = (used / img_opt.blocks_per_checksum) * img_opt.checksum_size;
-    }
-    bseek = (off_t)(fs_info.block_size*used+seek_crc_size+baseseek);
-
-    //printf("RRRRR read block %lu\n", block);
-    //printf("bseek, == %zd, ", bseek);
-    //printf("blockXsiz == %zd, ", (fs_info.block_size*used));
-    //printf("crcXsize == %zd, ", seek_crc_size);
-    //printf("base == %zd, ", baseseek);
-    //printf("\n");
-
-    offset+=bseek;
-    //printf("pread buf %p, size %zu, offset %zd\n", buf, size, offset);
-    x  = pread(dfr, buf, size, offset);
-    return x;
-
-}
+/*
+ * The legacy per-run (bittorrent) view: one pseudo-file per used run,
+ * named by the run's byte offset in hex.  Reads are served by the
+ * shared mapping core (pcmap.c) — the prefix-sum ordinal replaces the
+ * old O(totalblock) per-block scan and per-block preads.
+ */
 size_t read_blocks_data(unsigned long block, char *buf, size_t size, off_t offset)
 {
-    size_t readed_size = 0;
-    size_t total_readed_size = 0;
-    unsigned long block_count = 0;
-    size_t last_size = 0;
-    unsigned long current_block = 0;
-    unsigned long skip_block = 0;
-    unsigned long x_block = 0;
-    size_t skip_size = 0;
+    ssize_t r = pc_map_read(&g_map, buf, size,
+			    (unsigned long long)block * g_map.block_size
+			    + (unsigned long long)offset);
 
-    current_block = block;
-    skip_block = offset/fs_info.block_size;
-    skip_size = offset%fs_info.block_size;
-
-    // first block
-    if ((skip_size > 0) || (skip_block >= 1)){
-	current_block += skip_block;
-	//printf("read first block %lu\n", current_block);
-	if (size <= fs_info.block_size){
-	    readed_size = read_block_data(current_block, buf, size, skip_size);
-	}else{
-	    readed_size = read_block_data(current_block, buf, fs_info.block_size-skip_size, skip_size);
-	}
-	current_block++;
-	total_readed_size+=readed_size;
-    }
-
-    if (total_readed_size == size)
-	return total_readed_size;
-
-    block_count = (size-total_readed_size) / fs_info.block_size;
-
-    // continue read each block
-    //printf("block %lu blockcount %lu\n", block, block_count);
-    for (x_block = 0; x_block < block_count ; x_block++){
-	//printf("read block %lu\n", current_block);
-	readed_size = read_block_data(current_block, buf+total_readed_size, fs_info.block_size, 0);
-	total_readed_size+=readed_size;
-	current_block++;
-    }
-
-    if (total_readed_size == size)
-	return total_readed_size;
-
-    last_size = size - total_readed_size;
-    // last size in last block
-    if (last_size > 0){
-	//printf("read last block %lu\n", current_block);
-	readed_size = read_block_data(current_block, buf+total_readed_size, last_size, 0);
-	current_block++;
-	total_readed_size+=readed_size;
-    }
-    
-    return total_readed_size;
-
+    return r < 0 ? 0 : (size_t)r;
 }
 
 void info_options (void)
@@ -258,7 +187,6 @@ static int read_block(const char *path, char *buf, size_t size, off_t offset, st
 
     if (path) {
 	if (offset >= len) {
-	    printf("offset bigger than len\n");
 	    return 0;
 	}
 
@@ -290,8 +218,6 @@ int main(int argc, char *argv[])
     argv[argc-1] = NULL;
     argc--;
 
-    image_head_v2    img_head;
-
     memset(&ptl_fuse_operations, 0, sizeof(struct fuse_operations));
     ptl_fuse_operations.getattr = getattr_block;
     ptl_fuse_operations.open = open_block;
@@ -306,31 +232,18 @@ int main(int argc, char *argv[])
     * open Image file
     */
     dfr = open(opt.source, O_RDONLY);
-//    if (dfr == -1){
-//	log_mesg(0, 1, 1, opt.debug, "fuseinfo: Can't open file(%s)\n", opt.source);
-//    }
+    if (dfr == -1){
+	log_mesg(0, 1, 1, opt.debug, "fuseimg: Can't open file(%s)\n", opt.source);
+    }
 
-    /// get image information from image file
-    load_image_desc(&dfr, &opt, &img_head, &fs_info, &img_opt);
-
-    /// alloc a memory to restore bitmap
-    bitmap = pc_alloc_bitmap(fs_info.totalblock);
-//    if (bitmap == NULL){
-//	log_mesg(0, 1, 1, opt.debug, "%s, %i, not enough memory\n", __func__, __LINE__);
-//    }
-//    log_mesg(0, 0, 0, opt.debug, "initial main bitmap pointer %p\n", bitmap);
-//    log_mesg(0, 0, 0, opt.debug, "Initial image hdr: read bitmap table\n");
-
-    /// read and check bitmap from image file
-    load_image_bitmap(&dfr, opt, fs_info, img_opt, bitmap, &img_head);
-
-//    log_mesg(0, 0, 0, opt.debug, "check main bitmap pointer %p\n", bitmap);
-//    log_mesg(0, 0, 0, opt.debug, "print image information\n");
-//    log_mesg(0, 0, 1, opt.debug, "\n");
-
-//    print_partclone_info(opt);
-//    print_file_system_info(fs_info, opt);
-    baseseek = lseek(dfr, 0, SEEK_CUR);
+    /// parse and validate the image, load the bitmap and build the
+    /// used-block ordinal index (mapping core shared with
+    /// partclone.ublkimg)
+    pc_map_open(&g_map, dfr, &opt);
+    bitmap = g_map.bitmap;
+    baseseek = g_map.data_offset;
+    fs_info = g_map.fs_info;
+    img_opt = g_map.img_opt;
 
     return fuse_main(argc, argv, &ptl_fuse_operations, NULL);
 }

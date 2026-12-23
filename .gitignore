@@ -73,6 +73,7 @@ src/partclone.ntfsfixboot
 src/partclone.reiser4
 src/partclone.reiserfs
 src/partclone.restore
+src/partclone.ublkimg
 src/partclone.ufs
 src/partclone.vmfs
 src/partclone.vmfs5

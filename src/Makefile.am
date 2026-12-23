@@ -251,11 +251,21 @@ endif
 
 if ENABLE_FUSE
 sbin_PROGRAMS+=partclone.imgfuse
-partclone_imgfuse_SOURCES=fuseimg.c partclone.c checksum.c partclone.h fs_common.h checksum.h
+partclone_imgfuse_SOURCES=fuseimg.c pcmap.c pcmap.h partclone.c checksum.c partclone.h fs_common.h checksum.h
 partclone_imgfuse_CFLAGS=$(FUSE_CFLAGS)
 partclone_imgfuse_LDADD=$(FUSE_LIBS) torrent_helper.o $(CRYPTO_DEPS) ${LDADD_static} $(PCL_XXHASH_LIBS)
 if ENABLE_STATIC
 partclone_imgfuse_LDADD+=-ldl
+endif
+endif
+
+if ENABLE_UBLK
+sbin_PROGRAMS+=partclone.ublkimg
+partclone_ublkimg_SOURCES=ublkimg.c pcmap.c pcmap.h partclone.c checksum.c partclone.h checksum.h bitmap.h
+partclone_ublkimg_CFLAGS=$(UBLKSRV_CFLAGS)
+partclone_ublkimg_LDADD=$(UBLKSRV_LIBS) torrent_helper.o $(CRYPTO_DEPS) ${LDADD_static} $(PCL_XXHASH_LIBS)
+if ENABLE_STATIC
+partclone_ublkimg_LDADD+=-ldl
 endif
 endif
 
