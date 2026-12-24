@@ -559,7 +559,8 @@ void parse_options(int argc, char **argv, cmd_opt* opt) {
 				opt->json_fresh = atol(optarg);
 				break;
 			case 'n':
-				memcpy(opt->note, optarg, NOTE_SIZE);
+				strncpy(opt->note, optarg, NOTE_SIZE - 1);
+				opt->note[NOTE_SIZE - 1] = '\0';
 				break;
 			case 's':
 				opt->source = optarg;
