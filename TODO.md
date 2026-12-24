@@ -316,6 +316,18 @@ keeps its rework below:
    embeds C++ (nlohmann/json), so `src/Makefile.am` adds
    `-lstdc++ -lm` to ublkimg's LDADD under ENABLE_STATIC; stripped
    binary is ~8 MB and self-contained.
+   Release readiness (9e78382..): libublksrv is not packaged in
+   Debian/Ubuntu, so `src/ublksrv/` now vendors libublksrv v1.10
+   verbatim (GPL-2/MIT dual license, see its MAINTENANCE.md);
+   configure prefers a system pkg-config libublksrv and falls back
+   to the bundled copy (--disable-ublk-vendor opts out), so a
+   release tarball builds partclone.ublkimg with only liburing-dev
+   as an extra dependency. Fresh-tarball verification exposed and
+   fixed pre-existing dist rot: torrent_helper.h/.c were never
+   distributed and torrent_helper.o had no build rule (the tree
+   relied on a committed prebuilt object), and EXTRA_DIST still
+   listed the removed debian/ directory and a nonexistent
+   m4/ChangeLog.
    Note: libublksrv 1.10's ublksrv.pc lacks `-I${includedir}` /
    `-L${libdir}` — fixed in the experiment prefix
    (/tmp/opencode/partclone-ublk-exp/ublksrv-inst); an upstream

@@ -61,7 +61,9 @@ Security validation has been added for both formats to check critical fields lik
 
 Some directories hold vendored upstream code that partclone patches in place
 and occasionally bulk-upgrades: `src/exfat/` (libexfat, ~2017 vintage),
-`src/f2fs/`, `src/btrfs/`. When working in them:
+`src/f2fs/`, `src/btrfs/`, `src/ublksrv/` (libublksrv v1.10, used only when
+no system libublksrv is found — see its MAINTENANCE.md; no source
+modifications). When working in them:
 
 - Keep changes minimal and additive; avoid reformatting or reordering
   upstream code (diff noise makes future syncs harder)

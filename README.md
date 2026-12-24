@@ -52,7 +52,7 @@ Basic Usage:
 
     `partclone.chkimg -s sda1.img`
 
- - mount an image as a read-only block device (no restore; kernel 6.0+, libublksrv)
+ - mount an image as a read-only block device (no restore; kernel 6.0+; libublksrv preferred, bundled copy built in when absent)
 
     `partclone.ublkimg sda1.img /mnt/pt`          # Ctrl-C/Esc/q or umount to stop
     `partclone.ublkimg -t ntfs-3g sda1.img /mnt`  # force a filesystem type (FUSE ok)

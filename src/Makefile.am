@@ -1,3 +1,12 @@
+# torrent_helper.h is included by partclone.h but was never listed in
+# any target's _SOURCES, so release tarballs could not build at all;
+# torrent_helper.o is referenced by every *_LDADD but had no build
+# rule (the working tree relied on a committed prebuilt object)
+EXTRA_DIST = torrent_helper.h torrent_helper.c
+
+torrent_helper.o: torrent_helper.c torrent_helper.h
+	$(COMPILE) $(PCL_XXHASH_CFLAGS) -o $@ -c $(srcdir)/torrent_helper.c
+
 if ENABLE_XXHASH
 PCL_XXHASH_LIBS = $(XXHASH_LIBS)
 PCL_XXHASH_CFLAGS = $(XXHASH_CFLAGS)
@@ -264,13 +273,27 @@ sbin_PROGRAMS+=partclone.ublkimg
 partclone_ublkimg_SOURCES=ublkimg.c pcmap.c pcmap.h partclone.c checksum.c partclone.h checksum.h bitmap.h
 partclone_ublkimg_CFLAGS=$(UBLKSRV_CFLAGS)
 partclone_ublkimg_LDADD=$(UBLKSRV_LIBS) torrent_helper.o $(CRYPTO_DEPS) ${LDADD_static} $(PCL_XXHASH_LIBS)
+if ENABLE_UBLK_VENDOR
+# bundled libublksrv (see src/ublksrv/MAINTENANCE.md); compiled into
+# the binary, linked with liburing
+partclone_ublkimg_SOURCES+=ublksrv/lib/ublksrv.c \
+	ublksrv/lib/ublksrv_cmd.c \
+	ublksrv/lib/ublksrv_batch.c \
+	ublksrv/lib/ublksrv_aio.c \
+	ublksrv/lib/utils.c \
+	ublksrv/lib/ublksrv_json.cpp \
+	ublksrv/include/ublksrv.h \
+	ublksrv/include/ublksrv_priv.h \
+	ublksrv/include/ublksrv_utils.h \
+	ublksrv/include/ublksrv_aio.h \
+	ublksrv/include/ublk_cmd.h \
+	ublksrv/include/nlohmann/json.hpp
+partclone_ublkimg_CXXFLAGS=$(UBLKSRV_CFLAGS) -std=c++11
+endif
 if ENABLE_STATIC
 # libublksrv.a embeds C++ code (nlohmann/json); the shared lib pulls
 # libstdc++ transitively, a static link needs it spelled out
-partclone_ublkimg_LDADD+=-lstdc++ -lm
-endif
-if ENABLE_STATIC
-partclone_ublkimg_LDADD+=-ldl
+partclone_ublkimg_LDADD+=-lstdc++ -lm -ldl
 endif
 endif
 

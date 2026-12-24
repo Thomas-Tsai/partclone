@@ -3,13 +3,14 @@ AC_INIT([Partclone],[0.3.56],[thomas@clonezilla.org])
 #condition for CPU target
 AC_CANONICAL_TARGET
 AM_CONDITIONAL([X64], [test "$target_cpu" = x86_64])
-AM_INIT_AUTOMAKE([-Wall foreign])
+AM_INIT_AUTOMAKE([-Wall foreign subdir-objects])
 AC_CONFIG_MACRO_DIRS([m4])
 LT_INIT
 AM_PROG_AR
 AM_GNU_GETTEXT_VERSION([0.19])
 AM_GNU_GETTEXT([external])
 AC_PROG_CC
+AC_PROG_CXX
 AM_PROG_CC_C_O
 AM_PROG_AS
 AC_PROG_INSTALL
@@ -152,12 +153,30 @@ AC_ARG_ENABLE([ublk],
         [enable partclone.ublkimg, mount image file as read-only ublk block device])
 )
 AM_CONDITIONAL(ENABLE_UBLK, test "$enable_ublk" = yes)
+AC_ARG_ENABLE([ublk-vendor],
+    AS_HELP_STRING(
+        [--disable-ublk-vendor],
+        [do not fall back to the bundled libublksrv copy in src/ublksrv/])
+)
+use_ublk_vendor=no
 if test "$enable_ublk" = "yes"; then
 AS_MESSAGE([checking  for libublksrv Library and Header files ... ...])
     PKG_CHECK_MODULES([UBLKSRV], [ublksrv], [],
-        [AC_MSG_ERROR([libublksrv not found. Build and install ublksrv from source (https://github.com/ublk-org/ublksrv); it is not packaged yet.])])
-    ublkcfg=`pkg-config --cflags --libs ublksrv`
+        [if test "$enable_ublk_vendor" != "no"; then
+             use_ublk_vendor=yes
+             UBLKSRV_CFLAGS="-I\$(top_srcdir)/src/ublksrv/include -DUBLKSRV_INTERNAL_H_ -D_GNU_SOURCE"
+             UBLKSRV_LIBS=""
+             PKG_CHECK_MODULES([LIBURING], [liburing], [],
+                 [AC_MSG_ERROR([liburing not found; it is required to build the bundled libublksrv (package liburing-dev)])])
+             UBLKSRV_CFLAGS="$UBLKSRV_CFLAGS $LIBURING_CFLAGS"
+             UBLKSRV_LIBS="$LIBURING_LIBS"
+             AC_MSG_NOTICE([using the bundled libublksrv copy from src/ublksrv/])
+         else
+             AC_MSG_ERROR([libublksrv not found. Build and install ublksrv from source (https://github.com/ublk-org/ublksrv), allow the bundled copy (it is in src/ublksrv/), or configure without --enable-ublk.])
+         fi])
+    ublkcfg=`pkg-config --cflags --libs ublksrv 2>/dev/null || echo "bundled libublksrv"`
 fi
+AM_CONDITIONAL([ENABLE_UBLK_VENDOR], [test "$use_ublk_vendor" = yes])
 
 AC_CHECK_LIB([pthread], [pthread_create], [], AC_MSG_ERROR([*** pthread library (libpthread) not found]))
 

@@ -177,7 +177,9 @@ partclone\&.ublkimg \-T sda1\&.img sda1\&.raw
 .SH "REQUIREMENTS"
 .PP
 Root privileges (or CAP_SYS_ADMIN), a kernel built with
-\fBCONFIG_BLK_DEV_UBLK\fR (6\&.0+), and libublksrv\&. Like every partclone utility the program writes its log to
+\fBCONFIG_BLK_DEV_UBLK\fR (6\&.0+), and libublksrv (a system installation via pkg\-config is preferred; when absent, the bundled copy under
+src/ublksrv/
+is compiled in automatically)\&. Like every partclone utility the program writes its log to
 /var/log/partclone\&.log\&.
 .SH "NOTES"
 .PP
