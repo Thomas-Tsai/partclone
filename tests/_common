@@ -99,7 +99,8 @@ _test_size(){
 
 _findmkfs(){
     fs=$1
-    locate_path=$(type -P locate)
+    # `|| true` so this doesn't abort a set -e caller when locate is absent
+    locate_path=$(type -P locate || true)
     case "$fs" in
 	fat12|fat16|fat32|fat|vfat)
 	    mkfs_name="mkfs.vfat"
