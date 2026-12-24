@@ -88,7 +88,6 @@ static void info_usage(void)
 {
     fprintf(stderr, "partclone v%s http://partclone.org\n"
 		    "Usage: partclone.ublkimg [options] IMAGE [MOUNTPOINT]\n"
-		    "       partclone.ublkimg -T IMAGE REFERENCE_RAW (self-test)\n"
 		    "\n"
 		    "  IMAGE [MOUNTPOINT]  attach the image as a read-only ublk block device;\n"
 		    "                      with MOUNTPOINT, mount it read-only and serve in\n"
