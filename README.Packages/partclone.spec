@@ -34,6 +34,7 @@ BuildRequires: ncurses-devel
 BuildRequires: libblkid-devel
 BuildRequires: lz4-devel
 BuildRequires: xxhash-devel
+BuildRequires: liburing-devel
 BuildRequires: libxslt
 BuildRequires: docbook-style-xsl
 %ifarch x86_64 aarch64 ppc64le s390x
@@ -53,6 +54,10 @@ supported libraries like e2fslibs.
 Supported file systems in this build:
 ext2/ext3/ext4, xfs, hfs+, apfs, fat, exfat, ntfs, btrfs, minix,
 f2fs and zfs (clean-room parser).
+
+partclone.ublkimg mounts a partclone image read-only as a ublk
+block device (kernel 6.0+); libublksrv is bundled when no system
+copy is found.
 
 %prep
 %autosetup -n %{name}-%{version}
@@ -76,6 +81,7 @@ f2fs and zfs (clean-room parser).
   --enable-btrfs \
   --enable-minix \
   --enable-f2fs \
+  --enable-ublk \
   --enable-zfs \
   --disable-nilfs2 \
   %{isal_opt}

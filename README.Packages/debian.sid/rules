@@ -57,6 +57,7 @@ CONFIG_OPTS = \
 	--enable-btrfs \
 	--enable-minix \
 	--enable-f2fs \
+	--enable-ublk \
 	$(ZFS_OPT) \
 	$(STATIC_OPT)
 
