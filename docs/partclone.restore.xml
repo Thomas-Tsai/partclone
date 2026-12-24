@@ -125,6 +125,8 @@ man(1), man(7), http://www.tldp.org/HOWTO/Man-Page/
       <arg choice="opt"><group choice="opt"><arg choice="plain"><option>-B</option></arg><arg choice="plain"><option>--no_block_detail</option></arg></group></arg>
       <arg choice="opt"><group choice="opt"><arg choice="plain"><option>--json-status</option></arg></group> <replaceable class="option">FILE</replaceable></arg>
       <arg choice="opt"><group choice="opt"><arg choice="plain"><option>--json-fresh</option></arg></group> <replaceable class="option">N</replaceable></arg>
+      <arg choice="opt"><group choice="opt"><arg choice="plain"><option>--source-display-name</option></arg></group> <replaceable class="option">NAME</replaceable></arg>
+      <arg choice="opt"><group choice="opt"><arg choice="plain"><option>--target-display-name</option></arg></group> <replaceable class="option">NAME</replaceable></arg>
     </cmdsynopsis>
   </refsynopsisdiv>
   <refsect1 id="description">
@@ -152,11 +154,23 @@ man(1), man(7), http://www.tldp.org/HOWTO/Man-Page/
         </listitem>
       </varlistentry>
       <varlistentry>
+        <term><option>--source-display-name <replaceable>NAME</replaceable></option></term>
+        <listitem>
+          <para>Show NAME as the source in the UI, log and JSON status instead of the real source. Useful when the data is received from stdin through a pipe (e.g. from cat or a decompressor) and the real source would be shown as '-'. The name is truncated to 255 bytes and must not contain control characters. This option does not change where the data is read from.</para>
+        </listitem>
+      </varlistentry>
+      <varlistentry>
         <term><option>-o <replaceable>FILE</replaceable></option></term>
         <term><option>--output <replaceable>FILE</replaceable></option></term>
         <listitem>
           <para>Output FILE. The FILE could be a image file (partclone will generate) or device depend on your action. Normally, backup output to image file and restore output to device.</para>
 	  <para>Sending data to pipe line is also supported ONLY for back-up, just ignore -o option or use '-' means send data to stdout.</para>
+        </listitem>
+      </varlistentry>
+      <varlistentry>
+        <term><option>--target-display-name <replaceable>NAME</replaceable></option></term>
+        <listitem>
+          <para>Show NAME as the target in the UI, log and JSON status instead of the real target. Useful when the data is sent to stdout through a pipe (e.g. to a compressor) and the real target would be shown as '-'. The name is truncated to 255 bytes and must not contain control characters. This option does not change where the data is written to.</para>
         </listitem>
       </varlistentry>
       <varlistentry>

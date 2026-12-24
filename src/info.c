@@ -30,12 +30,18 @@
 /// cmd_opt structure defined in partclone.h
 cmd_opt opt;
 
+/// long-only option value for info_options()
+#define INFO_OPT_SOURCE_DISPLAY_NAME 1000
+
 void info_usage(void) {
 	fprintf(stderr, "partclone v%s http://partclone.org\n"
 	                "Usage: partclone.info [FILE]\n"
 	                "Or: partclone.info [OPTIONS]\n"
 	                "\n"
 		"    -s,  --source FILE      Source FILE, or stdin(-)\n"
+		"         --source-display-name NAME\n"
+		"                                Show NAME as the source in the output\n"
+		"                                when reading from stdin or a pipe\n"
 		"    -L,  --logfile FILE     Log FILE\n"
 		"    -dX, --debug=X          Set the debug level to X = [0|1|2]\n"
 		"    -q,  --quiet            Disable progress message\n"
@@ -53,6 +59,7 @@ void info_options (int argc, char **argv){
 	{ "help",	no_argument,	    NULL,   'h' },
 	{ "print_version",  no_argument,	NULL,   'v' },
 	{ "source",	required_argument,  NULL,   's' },
+	{ "source-display-name", required_argument, NULL, INFO_OPT_SOURCE_DISPLAY_NAME },
 	{ "debug",	optional_argument,  NULL,   'd' },
 	{ "logfile",	    required_argument,	NULL,   'L' },
 	{ "quiet",              no_argument,            NULL,   'q' },
@@ -81,6 +88,9 @@ void info_options (int argc, char **argv){
 		break;
 	    case 's':
 		opt.source = optarg;
+		break;
+	    case INFO_OPT_SOURCE_DISPLAY_NAME:
+		set_display_name(opt.source_display, optarg, "--source-display-name");
 		break;
 	    case 'q':
 		opt.quiet = 1;

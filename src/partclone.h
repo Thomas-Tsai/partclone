@@ -68,6 +68,7 @@ typedef struct {
 #define PART_SECTOR_SIZE 512
 #define CRC32_SIZE 4
 #define NOTE_SIZE 128
+#define DISPLAY_NAME_SIZE 256
 #define BSIZE 512
 #define MAX_BLOCK_SIZE (64 * 1024 * 1024)
 
@@ -116,6 +117,10 @@ struct cmd_opt
     int debug;
     char* source;
     char* target;
+    /// cosmetic overrides shown in the UI/log/json instead of source/target
+    /// (useful when data is piped through stdin/stdout); never used for I/O
+    char source_display[DISPLAY_NAME_SIZE];
+    char target_display[DISPLAY_NAME_SIZE];
     char* compresscmd;
     char* logfile;
     char* json_path;
@@ -284,6 +289,14 @@ extern image_options img_opt;
 extern void usage(void);
 extern void print_version(void);
 extern void parse_options(int argc, char **argv, cmd_opt* opt);
+
+/**
+ * set_display_name - validate and copy a --source/--target-display-name
+ * argument into dst (DISPLAY_NAME_SIZE bytes). The name is truncated to
+ * DISPLAY_NAME_SIZE-1 bytes; control characters are rejected with exit(1)
+ * because they allow terminal escape injection and forged log lines.
+ */
+extern void set_display_name(char *dst, const char *arg, const char *optname);
 
 /** 
  * Ncurses Text User Interface

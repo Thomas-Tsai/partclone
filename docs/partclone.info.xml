@@ -133,6 +133,12 @@ man(1), man(7), http://www.tldp.org/HOWTO/Man-Page/
           <para>Image FILE. The FILE could be a image file (made by partclone).</para>
         </listitem>
       </varlistentry>
+      <varlistentry>
+        <term><option>--source-display-name <replaceable>NAME</replaceable></option></term>
+        <listitem>
+          <para>Show NAME as the image in the output instead of the real source. Useful when the image is received from stdin through a pipe and the real source would be shown as '-'. The name is truncated to 255 bytes and must not contain control characters.</para>
+        </listitem>
+      </varlistentry>
     </variablelist>
   </refsect1>
   <refsect1 id="examples">

@@ -115,6 +115,8 @@ static void json_status_render(progress_bar *prog, unsigned long long copied, un
 	char es_source[PATH_MAX];
 	char es_target[PATH_MAX];
 	char es_fs[FS_MAGIC_SIZE * 2 + 1];
+	const char *display_source;
+	const char *display_target;
 	unsigned long long used_bytes, free_bytes;
 	FILE *fp;
 
@@ -124,8 +126,12 @@ static void json_status_render(progress_bar *prog, unsigned long long copied, un
 	memset(&stat, 0, sizeof(prog_stat_t));
 	progress_calculate_stat(prog, copied, current, done, &stat);
 
-	json_escape(es_source, sizeof(es_source), json_opt->source ? json_opt->source : "");
-	json_escape(es_target, sizeof(es_target), json_opt->target ? json_opt->target : "");
+	/// show the caller-supplied display names when set (e.g. when data is
+	/// piped through stdin/stdout and the real source/target is "-")
+	display_source = json_opt->source_display[0] ? json_opt->source_display : json_opt->source;
+	display_target = json_opt->target_display[0] ? json_opt->target_display : json_opt->target;
+	json_escape(es_source, sizeof(es_source), display_source ? display_source : "");
+	json_escape(es_target, sizeof(es_target), display_target ? display_target : "");
 	json_escape(es_fs, sizeof(es_fs), json_fs_info->fs);
 
 	used_bytes = json_fs_info->usedblocks * (unsigned long long)json_fs_info->block_size;

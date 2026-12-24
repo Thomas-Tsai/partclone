@@ -157,9 +157,9 @@ _partclone_completions()
 	    ;;
         *)
 	    if [[ "$mode" == "dd" ]]; then
-	        availopts="--restore_raw_file --logfile --domain --offset_domain= --rescue --checksum-mode= --blocks-per-checksum= --no-reseed --skip_write_error --debug= --no_check --ncurses --ignore_fschk --use-backup-boot --ignore_crc --force --UI-fresh --no_block_detail --buffer_size --quiet --offset= --btfiles --btfiles_torrent --note --read-direct-io --write-direct-io --help --version"
+	        availopts="--restore_raw_file --logfile --domain --offset_domain= --rescue --checksum-mode= --blocks-per-checksum= --no-reseed --skip_write_error --debug= --no_check --ncurses --ignore_fschk --use-backup-boot --ignore_crc --force --UI-fresh --no_block_detail --buffer_size --quiet --offset= --btfiles --btfiles_torrent --note --source-display-name --target-display-name --read-direct-io --write-direct-io --help --version"
 	    else
-		availopts="--restore_raw_file --logfile --compresscmd --domain --offset_domain= --rescue --checksum-mode= --blocks-per-checksum= --no-reseed --skip_write_error --debug= --no_check --ncurses --ignore_fschk --use-backup-boot --ignore_crc --force --UI-fresh --no_block_detail --buffer_size --quiet --offset= --btfiles --btfiles_torrent --note --read-direct-io --write-direct-io --help --version"
+		availopts="--restore_raw_file --logfile --compresscmd --domain --offset_domain= --rescue --checksum-mode= --blocks-per-checksum= --no-reseed --skip_write_error --debug= --no_check --ncurses --ignore_fschk --use-backup-boot --ignore_crc --force --UI-fresh --no_block_detail --buffer_size --quiet --offset= --btfiles --btfiles_torrent --note --source-display-name --target-display-name --read-direct-io --write-direct-io --help --version"
 	    fi
 	    COMPREPLY=( $(compgen -W "$availopts" -- $cur) )
             [[ ${COMPREPLY-} == *= ]] && compopt -o nospace
@@ -210,7 +210,7 @@ _partclone_chkimg_completions()
 	    return
 	    ;;
         *)
-	    availopts="--logfile --debug= --no_check --ncurses --ignore_crc --force --UI-fresh --no_block_detail --buffer_size --note --help --version"
+	    availopts="--logfile --debug= --no_check --ncurses --ignore_crc --force --UI-fresh --no_block_detail --buffer_size --note --source-display-name --help --version"
 	    COMPREPLY=( $(compgen -W "$availopts" -- $cur) )
             [[ ${COMPREPLY-} == *= ]] && compopt -o nospace
 	    ;;
@@ -256,7 +256,7 @@ _partclone_info_completions()
 	    return
 	    ;;
         *)
-	    availopts="--logfile --debug= --quiet --help --version"
+	    availopts="--logfile --debug= --quiet --source-display-name --help --version"
 	    COMPREPLY=( $(compgen -W "$availopts" -- $cur) )
             [[ ${COMPREPLY-} == *= ]] && compopt -o nospace
 	    ;;

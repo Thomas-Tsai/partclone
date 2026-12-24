@@ -176,6 +176,12 @@ man(1), man(7), http://www.tldp.org/HOWTO/Man-Page/
 	</group>
 	<replaceable class="option">N</replaceable>
       </arg>
+      <arg choice="opt">
+	<group choice="opt">
+	    <arg choice="plain"><option>--source-display-name</option></arg>
+	</group>
+	<replaceable class="option">NAME</replaceable>
+      </arg>
      
     </cmdsynopsis>
   </refsynopsisdiv>
@@ -201,6 +207,12 @@ man(1), man(7), http://www.tldp.org/HOWTO/Man-Page/
         <listitem>
           <para>Source FILE. The FILE could be a image file (made by partclone) or device depend on your action. Normally, backup source is device, restore source is image file.</para>
           <para>Receving data from pipe line is supported ONLY for restoring, just ignore -s option or use '-' means receive data from stdin.</para>
+        </listitem>
+      </varlistentry>
+      <varlistentry>
+        <term><option>--source-display-name <replaceable>NAME</replaceable></option></term>
+        <listitem>
+          <para>Show NAME as the image being checked in the UI, log and JSON status instead of the real source. Useful when the image is received from stdin through a pipe (e.g. from cat or a decompressor) and the real source would be shown as '-'. The name is truncated to 255 bytes and must not contain control characters. This option does not change where the data is read from.</para>
         </listitem>
       </varlistentry>
       <varlistentry>

@@ -103,6 +103,8 @@ static int ncurses_log_hist_aligned = 1;
 #define OPT_JSON_STATUS 1005
 #define OPT_JSON_FRESH 1006
 #define OPT_USE_BACKUP_BOOT 1007
+#define OPT_SOURCE_DISPLAY_NAME 1008
+#define OPT_TARGET_DISPLAY_NAME 1009
 //
 //enum {
 //	OPT_OFFSET_DOMAIN = 1000
@@ -260,6 +262,14 @@ void usage(void) {
 		"    -W   --restore_raw_file create special raw file for loop device\n"
 #endif
 		"    -s,  --source FILE      Source FILE\n"
+		"         --source-display-name NAME\n"
+		"                            Show NAME as the source in the UI and logs\n"
+		"                            when reading from stdin or a pipe\n"
+#ifndef CHKIMG
+		"         --target-display-name NAME\n"
+		"                            Show NAME as the target in the UI and logs\n"
+		"                            when writing to stdout or a pipe\n"
+#endif
 		"    -L,  --logfile FILE     Log FILE\n"
 #ifndef CHKIMG
 #ifndef RESTORE
@@ -379,6 +389,27 @@ static void save_program_name(const char* argv0) {
 	}
 }
 
+void set_display_name(char *dst, const char *arg, const char *optname) {
+	size_t i;
+
+	for (i = 0; arg[i] != '\0'; i++) {
+		unsigned char c;
+
+		if (i >= DISPLAY_NAME_SIZE - 1)
+			break;
+		c = (unsigned char)arg[i];
+		/// reject control characters: they allow terminal escape
+		/// injection and forged lines in the log file
+		if (c < 0x20 || c == 0x7f) {
+			fprintf(stderr, "Invalid control character (0x%02x) at position %zu in option %s.\n"
+				"For help, type: %s -h\n", c, i + 1, optname, get_exec_name());
+			exit(1);
+		}
+		dst[i] = arg[i];
+	}
+	dst[i] = '\0';
+}
+
 void parse_options(int argc, char **argv, cmd_opt* opt) {
 
 #if CHKIMG
@@ -411,6 +442,8 @@ void parse_options(int argc, char **argv, cmd_opt* opt) {
 		{ "read-direct-io",	no_argument,	        NULL,   OPT_READ_DIRECT_IO },
 		{ "json-status",	optional_argument,	NULL,   OPT_JSON_STATUS },
 		{ "json-fresh",		required_argument,	NULL,   OPT_JSON_FRESH },
+		{ "source-display-name",	required_argument,	NULL,   OPT_SOURCE_DISPLAY_NAME },
+		{ "target-display-name",	required_argument,	NULL,   OPT_TARGET_DISPLAY_NAME },
 // not RESTORE and not CHKIMG
 #ifndef CHKIMG
 #ifndef RESTORE
@@ -530,6 +563,12 @@ void parse_options(int argc, char **argv, cmd_opt* opt) {
 				break;
 			case 's':
 				opt->source = optarg;
+				break;
+			case OPT_SOURCE_DISPLAY_NAME:
+				set_display_name(opt->source_display, optarg, "--source-display-name");
+				break;
+			case OPT_TARGET_DISPLAY_NAME:
+				set_display_name(opt->target_display, optarg, "--target-display-name");
 				break;
 			case 'd':
 				opt->debug = optarg ? atol(optarg) : 1;
@@ -2363,6 +2402,10 @@ void print_opt(cmd_opt opt) {
 	log_mesg(1, 0, 0, debug, "DEBUG: %i\n", opt.debug);
 	log_mesg(1, 0, 0, debug, "SOURCE: %s\n", opt.source);
 	log_mesg(1, 0, 0, debug, "TARGET: %s\n", opt.target);
+	if (opt.source_display[0])
+		log_mesg(1, 0, 0, debug, "SOURCE DISPLAY: %s\n", opt.source_display);
+	if (opt.target_display[0])
+		log_mesg(1, 0, 0, debug, "TARGET DISPLAY: %s\n", opt.target_display);
 	log_mesg(1, 0, 0, debug, "OVERWRITE: %i\n", opt.overwrite);
 	log_mesg(1, 0, 0, debug, "RESCUE: %i\n", opt.rescue);
 	log_mesg(1, 0, 0, debug, "CHECK: %i\n", opt.check);
@@ -2385,34 +2428,36 @@ void print_opt(cmd_opt opt) {
 void print_partclone_info(cmd_opt opt) {
 
 	int debug = opt.debug;
+	const char *display_source = opt.source_display[0] ? opt.source_display : opt.source;
+	const char *display_target = opt.target_display[0] ? opt.target_display : opt.target;
 
 	setlocale(LC_ALL, "");
 	bindtextdomain(PACKAGE, LOCALEDIR);
 	textdomain(PACKAGE);
 	log_mesg(0, 0, 1, debug, _("Partclone v%s http://partclone.org\n"), VERSION);
 	if (opt.chkimg)
-		log_mesg(0, 0, 1, debug, _("Starting to check image (%s)\n"), opt.source);	
+		log_mesg(0, 0, 1, debug, _("Starting to check image (%s)\n"), display_source);
 	else if (opt.clone) {
 		if (opt.compresscmd)
-			log_mesg(0, 0, 1, debug, _("Starting to clone device (%s) to compressed image (%s)\n"), opt.source, opt.target);
+			log_mesg(0, 0, 1, debug, _("Starting to clone device (%s) to compressed image (%s)\n"), display_source, display_target);
 		else
-			log_mesg(0, 0, 1, debug, _("Starting to clone device (%s) to image (%s)\n"), opt.source, opt.target);
+			log_mesg(0, 0, 1, debug, _("Starting to clone device (%s) to image (%s)\n"), display_source, display_target);
 	} else if(opt.restore){
 	        if (opt.blockfile)
-		    log_mesg(0, 0, 1, debug, _("Starting to restore image (%s) to block files (%s)\n"), opt.source, opt.target);
+		    log_mesg(0, 0, 1, debug, _("Starting to restore image (%s) to block files (%s)\n"), display_source, display_target);
 		else
-		    log_mesg(0, 0, 1, debug, _("Starting to restore image (%s) to device (%s)\n"), opt.source, opt.target);
+		    log_mesg(0, 0, 1, debug, _("Starting to restore image (%s) to device (%s)\n"), display_source, display_target);
 	}else if(opt.dd)
-		log_mesg(0, 0, 1, debug, _("Starting to back up device (%s) to device (%s)\n"), opt.source, opt.target);
+		log_mesg(0, 0, 1, debug, _("Starting to back up device (%s) to device (%s)\n"), display_source, display_target);
 	else if (opt.domain)
-		log_mesg(0, 0, 1, debug, _("Starting to map device (%s) to domain log (%s)\n"), opt.source, opt.target);
+		log_mesg(0, 0, 1, debug, _("Starting to map device (%s) to domain log (%s)\n"), display_source, display_target);
 	else if (opt.ddd)
 	        if (opt.blockfile)
-		    log_mesg(0, 0, 1, debug, _("Starting to dd image (%s) to block files (%s)\n"), opt.source, opt.target);
+		    log_mesg(0, 0, 1, debug, _("Starting to dd image (%s) to block files (%s)\n"), display_source, display_target);
 		else
-		    log_mesg(0, 0, 1, debug, _("Starting to clone/restore (%s) to (%s) with dd mode\n"), opt.source, opt.target);
+		    log_mesg(0, 0, 1, debug, _("Starting to clone/restore (%s) to (%s) with dd mode\n"), display_source, display_target);
 	else if (opt.info)
-		log_mesg(0, 0, 1, debug, _("Showing info of image (%s)\n"), opt.source);
+		log_mesg(0, 0, 1, debug, _("Showing info of image (%s)\n"), display_source);
 	else
 		log_mesg(0, 0, 1, debug, _("Unknown mode\n"));
 	if ( strlen(opt.note) > 0 ){
@@ -2504,18 +2549,20 @@ void print_image_info(image_head_v2 img_head, image_options img_opt, cmd_opt opt
 void print_finish_info(cmd_opt opt) {
 
 	int debug = opt.debug;
+	const char *display_source = opt.source_display[0] ? opt.source_display : opt.source;
+	const char *display_target = opt.target_display[0] ? opt.target_display : opt.target;
 
 	setlocale(LC_ALL, "");
 	bindtextdomain(PACKAGE, LOCALEDIR);
 	textdomain(PACKAGE);
 	if (opt.chkimg)
-		log_mesg(0, 0, 1, debug, _("Partclone successfully checked the image (%s)\n"), opt.source);
+		log_mesg(0, 0, 1, debug, _("Partclone successfully checked the image (%s)\n"), display_source);
 	else if (opt.clone)
-		log_mesg(0, 0, 1, debug, _("Partclone successfully cloned the device (%s) to the image (%s)\n"), opt.source, opt.target);
+		log_mesg(0, 0, 1, debug, _("Partclone successfully cloned the device (%s) to the image (%s)\n"), display_source, display_target);
 	else if (opt.restore)
-		log_mesg(0, 0, 1, debug, _("Partclone successfully restored the image (%s) to the device (%s)\n"), opt.source, opt.target);
+		log_mesg(0, 0, 1, debug, _("Partclone successfully restored the image (%s) to the device (%s)\n"), display_source, display_target);
 	else if (opt.dd)
-		log_mesg(0, 0, 1, debug, _("Partclone successfully cloned the device (%s) to the device (%s)\n"), opt.source, opt.target);
+		log_mesg(0, 0, 1, debug, _("Partclone successfully cloned the device (%s) to the device (%s)\n"), display_source, display_target);
 	else if (opt.domain)
-		log_mesg(0, 0, 1, debug, _("Partclone successfully mapped the device (%s) to the domain log (%s)\n"), opt.source, opt.target);
+		log_mesg(0, 0, 1, debug, _("Partclone successfully mapped the device (%s) to the domain log (%s)\n"), display_source, display_target);
 }

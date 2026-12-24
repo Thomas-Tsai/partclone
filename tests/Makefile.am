@@ -99,6 +99,7 @@ TESTS += quiet.test
 TESTS += pipe.test
 #TESTS += offset.test 
 TESTS += note.test
+TESTS += source-display-name.test
 TESTS += imager.test
 TESTS += domain.test
 TESTS += checksum.test

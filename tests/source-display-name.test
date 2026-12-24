@@ -1,0 +1,133 @@
+#!/bin/bash
+set -e
+
+. "$(dirname "$0")"/_common
+ptlfs="../src/partclone.imager"
+dd_count=$((normal_size/2))
+errlog="$$sdi_err.log"
+errlog2="$$sdi_err2.log"
+jsonfile="$$sdi_test.json"
+src_name="sda1.ext4-ptcl-img.gz"
+tgt_name="sda1.ext4-ptcl-img.gz.aa"
+
+echo -e "source/target display name test"
+echo -e "====================\n"
+echo -e "create raw file $raw\n"
+_ptlbreak
+[ -f $raw ] && rm $raw
+echo -e "    dd if=/dev/urandom of=$raw bs=$dd_bs count=$dd_count\n"
+dd if=/dev/urandom of=$raw bs=$dd_bs count=$dd_count
+
+echo -e "\nclone $raw to $img (no display names, backward compatible)\n"
+[ -f $img ] && rm $img
+echo -e "    $ptlfs -d -c -s $raw -O $img -F -L $logfile\n"
+_ptlbreak
+$ptlfs -d -c -s $raw -O $img -F -L $logfile > $errlog 2>&1
+_check_return_code
+grep -qF "Starting to clone device ($raw) to image ($img)" $errlog
+
+echo -e "\ncheck image from pipe with --source-display-name\n"
+echo -e "    cat $img | $ptlchkimg -d -s - -F -L $logfile --source-display-name $src_name\n"
+_ptlbreak
+cat $img | $ptlchkimg -d -s - -F -L $logfile --source-display-name "$src_name" > $errlog2 2>&1
+_check_return_code
+grep -qF "Starting to check image ($src_name)" $errlog2
+grep -qF "Partclone successfully checked the image ($src_name)" $errlog2
+if grep -qF "Starting to check image (-)" $errlog2; then
+    echo "source display name not used"
+    exit 1
+fi
+
+echo -e "\ncheck image from pipe without display name (backward compatible)\n"
+echo -e "    cat $img | $ptlchkimg -d -s - -F -L $logfile\n"
+_ptlbreak
+cat $img | $ptlchkimg -d -s - -F -L $logfile > $errlog2 2>&1
+_check_return_code
+grep -qF "Starting to check image (-)" $errlog2
+grep -qF "Partclone successfully checked the image (-)" $errlog2
+
+echo -e "\nrestore image from pipe with --source-display-name\n"
+[ -f $raw_restore ] && rm $raw_restore
+echo -e "    dd if=/dev/zero of=$raw_restore bs=$dd_bs count=$dd_count\n"
+dd if=/dev/zero of=$raw_restore bs=$dd_bs count=$dd_count
+echo -e "    cat $img | $ptlfs -d -r -O $raw_restore -F -L $logfile --source-display-name $src_name\n"
+_ptlbreak
+cat $img | $ptlfs -d -r -O $raw_restore -F -L $logfile --source-display-name "$src_name" > $errlog2 2>&1
+_check_return_code
+grep -qF "Starting to restore image ($src_name) to device ($raw_restore)" $errlog2
+grep -qF "Partclone successfully restored the image ($src_name) to the device ($raw_restore)" $errlog2
+
+echo -e "\nclone to stdout with --target-display-name\n"
+echo -e "    $ptlfs -d -c -s $raw -o - -F -L $logfile --target-display-name $tgt_name\n"
+_ptlbreak
+$ptlfs -d -c -s $raw -o - -F -L $logfile --target-display-name "$tgt_name" > /dev/null 2> $errlog2
+_check_return_code
+grep -qF "Starting to clone device ($raw) to image ($tgt_name)" $errlog2
+grep -qF "Partclone successfully cloned the device ($raw) to the image ($tgt_name)" $errlog2
+if grep -qF "to image (-)" $errlog2; then
+    echo "target display name not used"
+    exit 1
+fi
+
+echo -e "\nclone to stdout with both display names and --json-status\n"
+echo -e "    $ptlfs -d -c -s $raw -o - -F -L $logfile --source-display-name $src_name --target-display-name $tgt_name --json-status=$jsonfile\n"
+_ptlbreak
+[ -f $jsonfile ] && rm $jsonfile
+$ptlfs -d -c -s $raw -o - -F -L $logfile --source-display-name "$src_name" --target-display-name "$tgt_name" --json-status=$jsonfile > /dev/null 2> $errlog2
+_check_return_code
+grep -qF "\"source\": \"$src_name\"" $jsonfile
+grep -qF "\"target\": \"$tgt_name\"" $jsonfile
+
+echo -e "\ncontrol characters in display name must be rejected\n"
+_ptlbreak
+set +e
+$ptlchkimg -s $img -L $logfile --source-display-name "$(printf 'bad\tname')" > /dev/null 2> $errlog2
+rc=$?
+set -e
+if [ $rc -eq 0 ]; then
+    echo "control character accepted"
+    exit 1
+fi
+grep -qF "Invalid control character (0x09) at position 4 in option --source-display-name" $errlog2
+
+echo -e "\noverlong display name is truncated to 255 bytes\n"
+_ptlbreak
+longname=$(printf 'a%.0s' $(seq 1 300))
+$ptlchkimg -d -s $img -F -L $logfile --source-display-name "$longname" > $errlog2 2>&1
+_check_return_code
+grep -qF "Starting to check image ($(printf 'a%.0s' $(seq 1 255))" $errlog2
+if grep -qF "Starting to check image ($(printf 'a%.0s' $(seq 1 256))" $errlog2; then
+    echo "display name not truncated to 255 bytes"
+    exit 1
+fi
+
+echo -e "\nUTF-8 display name is preserved\n"
+_ptlbreak
+utf8name="中文-影像-sda1"
+$ptlchkimg -d -s $img -F -L $logfile --source-display-name "$utf8name" > $errlog2 2>&1
+_check_return_code
+grep -qF "Starting to check image ($utf8name)" $errlog2
+
+echo -e "\npartclone.info from stdin with --source-display-name\n"
+echo -e "    cat $img | $ptlinfo -s - -L $logfile --source-display-name $src_name\n"
+_ptlbreak
+cat $img | $ptlinfo -s - -L $logfile --source-display-name "$src_name" > $errlog2 2>&1
+_check_return_code
+grep -qF "Showing info of image ($src_name)" $errlog2
+
+enable_ncursesw=$(_configure_feature ncursesw)
+if [[ $enable_ncursesw == 1 ]]; then
+    echo -e "\ncheck image from pipe with --source-display-name in ncurses mode\n"
+    echo -e "    cat $img | $ptlchkimg -d -N -s - -F -L $logfile --source-display-name $src_name\n"
+    _ptlbreak
+    cat $img | $ptlchkimg -d -N -s - -F -L $logfile --source-display-name "$src_name" > $errlog2 2>&1
+    _check_return_code
+    grep -qF "Starting to check image ($src_name)" $logfile
+else
+    echo -e "\nncursesw not enabled, skip ncurses display name test\n"
+fi
+
+echo -e "\ndisplay name test ok\n"
+echo -e "\nclear tmp files $img $raw $raw_restore $logfile $md5 $errlog $errlog2 $jsonfile\n"
+_ptlbreak
+rm -f $img $raw $raw_restore $logfile $md5 $errlog $errlog2 $jsonfile
