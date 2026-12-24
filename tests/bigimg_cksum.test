@@ -1,0 +1,354 @@
+#!/bin/bash
+
+# ==============================================================================
+# Partclone Large-Image ublk Mount + File Checksum Test
+#
+# Manual-run test (NOT wired into Makefile.am TESTS). Modeled after
+# btrfs_trees.test, but filesystem-agnostic and focused on large images:
+#
+#   1. Create a large (default 6 GiB, crossing the 2^31 and 2^32 byte
+#      offsets) sparse image and format it with each requested filesystem
+#   2. Mount it read-write, write random test files and record per-file
+#      sha256 into a manifest; also write a sparse "tail probe" file whose
+#      only real data sits near the end of the device to exercise high
+#      byte offsets
+#   3. Clone with partclone.<fs> (no restore, no chkimg)
+#   4. Attach the resulting partclone image as a read-only ublk block
+#      device with partclone.ublkimg and mount it read-only
+#   5. Verify every file's sha256 through the read-only mount, including
+#      the tail-probe chunk, and verify the file listing is complete
+#
+# Requirements:
+#   - Run as root (mount, ublk attach)
+#   - Kernel with CONFIG_BLK_DEV_UBLK (Linux >= 6.0), /dev/ublk-control
+#   - Built partclone.<fs> / partclone.ublkimg in ../src/
+#   - mkfs tool for each requested filesystem
+#
+# Usage:
+#   sudo ./tests/bigimg_cksum.test
+#   sudo BIGIMG_FS="ext4 xfs f2fs" BIGIMG_SIZE=10G ./tests/bigimg_cksum.test
+#
+# Environment variables:
+#   BIGIMG_SIZE     image size (default 6G; _convert_to_bytes syntax)
+#   BIGIMG_FS       list of filesystems to test (default "ext4 xfs")
+#   BIGIMG_DATA_MB  total random data written per filesystem (default 512)
+#   BIGIMG_FILES    number of random test files (default 8)
+#
+# Notes:
+#   - partclone.ublkimg always mounts read-only; that is exactly what this
+#     test wants. A read-only ext4 mount may touch the jbd2 journal
+#     superblock in the page cache, but we only read files afterwards.
+#   - ZFS cannot be covered here: the ublk device is read-only at the
+#     block layer and `zpool import` requires opening vdevs O_RDWR (it
+#     writes labels/MOS even for a cleanly exported pool), so importing
+#     from the attached image always fails ("no such device in pool");
+#     mount(8) cannot mount a bare vdev either.  ZFS verification is
+#     therefore restore-then-import: see zfs.test.
+#   - The tail probe is best-effort placement: ext4/xfs goal-based
+#     allocation usually lands the last chunk near the end of the device,
+#     but the decisive large-image coverage comes from BIGIMG_SIZE itself.
+#   - vfat caps files at 4 GiB-1, so the probe offset is capped for vfat.
+# ==============================================================================
+
+set -e
+
+# --- Helper Functions for Colored Output ---
+function print_info() {
+    echo -e "\e[34m[INFO]\e[0m $1"
+}
+function print_pass() {
+    echo -e "\e[32m[PASS]\e[0m $1"
+}
+function print_warn() {
+    echo -e "\e[33m[WARN]\e[0m $1"
+}
+function print_fail() {
+    echo -e "\e[31m[FAIL]\e[0m $1"
+    cleanup
+    exit 1
+}
+
+# verify the pid is still a partclone.ublkimg process (kill -0 alone
+# can hit a recycled pid); 2>/dev/null silences the race where the
+# daemon exited between the caller's checks and this read
+function daemon_alive() {
+    { tr '\0' ' ' < "/proc/$1/cmdline" 2>/dev/null | grep -q partclone.ublkimg; } 2>/dev/null
+}
+
+# --- Configuration ---
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+. "$SCRIPT_DIR"/_common
+PTLDIR="$SCRIPT_DIR/../src"
+PTLUBLK="$PTLDIR/partclone.ublkimg"
+
+SIZE_STR=${BIGIMG_SIZE:-6G}
+SIZE_BYTES=$(_convert_to_bytes "$SIZE_STR")
+FS_LIST=${BIGIMG_FS:-"ext4 xfs"}
+DATA_MB=${BIGIMG_DATA_MB:-512}
+NUM_TEST_FILES=${BIGIMG_FILES:-8}
+PROBE_CHUNK=4096                       # bytes of real data in the tail probe
+# vfat cannot hold files >= 4 GiB; keep the probe comfortably below it.
+VFAT_PROBE_CAP=$((3 * 1024 * 1024 * 1024))
+
+PREFIX="bigimg_cksum"
+CLEANUP_FILES=()
+CLEANUP_MNTS=()
+CLEANUP_PIDS=()
+
+# --- Cleanup ---
+function cleanup() {
+    # Daemon first (it owns the ublk device), then mounts, then files.
+    for pid in "${CLEANUP_PIDS[@]}"; do
+        kill -TERM "$pid" 2>/dev/null || true
+    done
+    for mp in "${CLEANUP_MNTS[@]}"; do
+        if mountpoint -q "$mp" 2>/dev/null; then
+            # lazy detach: a plain umount can block on a read-only
+            # mount's failed-journal-write retry loop (see Step 6)
+            umount -l "$mp" 2>/dev/null || true
+        fi
+        rmdir "$mp" 2>/dev/null || true
+    done
+    for f in "${CLEANUP_FILES[@]}"; do
+        rm -f "$f"
+    done
+}
+
+cd "$SCRIPT_DIR"
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# --- Pre-flight Checks ---
+
+if [ "$UID" -ne 0 ]; then
+    print_fail "This test must run as root (mount + ublk attach). Try: sudo $0"
+fi
+
+if [ ! -x "$PTLUBLK" ]; then
+    print_fail "$PTLUBLK not found. Please compile partclone first (e.g., 'make' in the project root directory)."
+fi
+
+# ublk_drv is a module and may not be loaded on a fresh boot
+modprobe ublk_drv 2>/dev/null || true
+
+if [ ! -e /dev/ublk-control ]; then
+    print_info "This kernel has no ublk support (/dev/ublk-control missing; needs CONFIG_BLK_DEV_UBLK, Linux >= 6.0)."
+    print_info "Skipping test."
+    exit 77
+fi
+
+# A stale partclone.ublkimg daemon from a previous crashed run keeps its
+# read-only ext4 superblock alive (jbd2 failed-write retry loop) even after
+# the mount was lazily detached; any global sync() then blocks forever in
+# D state.  Refuse to run until the leftovers are cleared.
+stale_daemons=$(pgrep -f 'partclone.ublkimg' || true)
+if [ -n "$stale_daemons" ]; then
+    print_fail "Stale partclone.ublkimg daemon(s) still running: $stale_daemons
+Kill them first (e.g. sudo kill -KILL $stale_daemons), verify 'ls /dev/ublkb*'
+reports no device, and remove leftover image/mountpoint files before rerunning."
+fi
+
+FILE_MB=$((DATA_MB / NUM_TEST_FILES))
+if [ "$FILE_MB" -lt 1 ]; then
+    print_fail "BIGIMG_DATA_MB ($DATA_MB) must be >= BIGIMG_FILES ($NUM_TEST_FILES)."
+fi
+
+print_info "==================================================="
+print_info "  Large-Image ublk Mount + File Checksum Test      "
+print_info "==================================================="
+print_info "image size:   $SIZE_STR ($SIZE_BYTES bytes)"
+print_info "filesystems:  $FS_LIST"
+print_info "test data:    $NUM_TEST_FILES x ${FILE_MB}MB random files + tail probe"
+print_info "ublkimg:      $PTLUBLK"
+
+# --- Main loop over filesystems ---
+
+for fs in $FS_LIST; do
+    print_info "---------------------------------------------------"
+    print_info "Filesystem: $fs"
+    print_info "---------------------------------------------------"
+
+    RAW_SRC="${PREFIX}_${fs}_src.raw"
+    CLONE_IMG="${PREFIX}_${fs}.img"
+    LOG_FILE="${PREFIX}_${fs}.log"
+    MANIFEST="${PREFIX}_${fs}.manifest"
+    MNT_POINT="${PREFIX}_${fs}_mnt"
+
+    mkfs=$(_findmkfs "$fs") || print_fail "mkfs tool for '$fs' not found."
+    ptlfs=$(_ptlname "$fs") || print_fail "partclone binary for '$fs' not found."
+    print_info "mkfs:     $mkfs"
+    print_info "partclone: $ptlfs"
+    case "$fs" in
+        fat12|fat16|fat32|fat) mtype=vfat ;;
+        *)                     mtype=$fs  ;;
+    esac
+
+    # --- Step 1: create sparse image and format ---
+    print_info "Step 1 [$fs]: Creating $SIZE_STR sparse image and formatting..."
+    rm -f "$RAW_SRC" "$CLONE_IMG" "$LOG_FILE" "$MANIFEST"
+    CLEANUP_FILES+=("$RAW_SRC" "$CLONE_IMG" "$LOG_FILE" "$MANIFEST")
+    truncate -s "$SIZE_BYTES" "$RAW_SRC" || print_fail "[$fs] truncate $RAW_SRC failed."
+    mkfs_opts=$(eval echo "\$mkfs_option_for_$fs")
+    # shellcheck disable=SC2086
+    $mkfs $mkfs_opts "$RAW_SRC" > /dev/null 2>&1 || print_fail "[$fs] mkfs failed on $RAW_SRC."
+    print_pass "[$fs] Source filesystem created."
+
+    # --- Step 2: mount rw, write test files, record checksums ---
+    print_info "Step 2 [$fs]: Mounting rw and writing test files..."
+    mkdir -p "$MNT_POINT"
+    if ! mount -t "$mtype" -o loop "$RAW_SRC" "$MNT_POINT"; then
+        print_fail "[$fs] mount $RAW_SRC at $MNT_POINT failed."
+    fi
+    CLEANUP_MNTS+=("$MNT_POINT")
+
+    : > "$MANIFEST"
+    for i in $(seq 1 "$NUM_TEST_FILES"); do
+        fname="file_$i.bin"
+        dd if=/dev/urandom of="$MNT_POINT/$fname" bs=1M count="$FILE_MB" status=none
+        fsize=$(stat -c %s "$MNT_POINT/$fname")
+        sha=$(sha256sum "$MNT_POINT/$fname" | awk '{print $1}')
+        # manifest format: kind fname size_or_offset sha256
+        echo "file $fname $fsize $sha" >> "$MANIFEST"
+        print_info "  $fname ($fsize bytes) sha256 = $sha"
+    done
+
+    # Tail probe: one 4K chunk of real data near the end of the device.
+    # The chunk sits at the very end of the file so verification can use
+    # plain `tail -c` regardless of dd byte-offset flag support.
+    probe_off=$((SIZE_BYTES * 80 / 100))
+    if [ "$fs" = "vfat" ] || [ "$fs" = "fat" ] || [ "$fs" = "fat32" ]; then
+        if [ "$probe_off" -gt "$VFAT_PROBE_CAP" ]; then
+            probe_off=$VFAT_PROBE_CAP
+        fi
+    fi
+    truncate -s $((probe_off + PROBE_CHUNK)) "$MNT_POINT/tail_probe.bin"
+    dd if=/dev/urandom of="$MNT_POINT/tail_probe.bin" bs=4k count=1 \
+        seek="$probe_off" oflag=seek_bytes conv=notrunc status=none
+    probe_sha=$(tail -c "$PROBE_CHUNK" "$MNT_POINT/tail_probe.bin" | sha256sum | awk '{print $1}')
+    echo "probe tail_probe.bin $probe_off $probe_sha" >> "$MANIFEST"
+    print_info "  tail_probe.bin @ $probe_off sha256 = $probe_sha"
+
+    # No global `sync` here: umount flushes this filesystem itself, and a
+    # global sync would also wait on any unrelated wedged superblock.
+    for _ in 1 2 3; do
+        umount "$MNT_POINT" 2>/dev/null && break
+        sleep 1
+    done
+    if mountpoint -q "$MNT_POINT"; then
+        umount -l "$MNT_POINT"
+    fi
+    print_pass "[$fs] Test files written, manifest recorded ($MANIFEST)."
+
+    # --- Step 3: clone with partclone ---
+    print_info "Step 3 [$fs]: Cloning with $ptlfs..."
+    if ! $ptlfs -c -s "$RAW_SRC" -O "$CLONE_IMG" -F -L "$LOG_FILE" > /dev/null 2>&1; then
+        print_fail "[$fs] partclone clone failed. See $LOG_FILE for details."
+    fi
+    print_pass "[$fs] Clone completed successfully."
+
+    # --- Step 4: attach image via ublk and mount read-only ---
+    print_info "Step 4 [$fs]: Attaching image with partclone.ublkimg (read-only mount)..."
+    UBLK_OUT=$($PTLUBLK --detach "$CLONE_IMG" "$MNT_POINT") || {
+        echo "$UBLK_OUT"
+        print_fail "[$fs] partclone.ublkimg failed to attach $CLONE_IMG."
+    }
+    UBLK_DEV=$(echo "$UBLK_OUT" | sed -n 's/.*: \(\/dev\/ublkb[0-9]*\) mounted.*/\1/p')
+    UBLK_PID=$(echo "$UBLK_OUT" | sed -n 's/.*pid \([0-9]*\).*/\1/p')
+    if [ -z "$UBLK_DEV" ] || [ -z "$UBLK_PID" ]; then
+        echo "$UBLK_OUT"
+        print_fail "[$fs] partclone.ublkimg did not report device/pid."
+    fi
+    CLEANUP_PIDS+=("$UBLK_PID")
+    # Wait briefly for the read-only mount to appear.
+    for _ in $(seq 1 20); do
+        mountpoint -q "$MNT_POINT" && break
+        sleep 0.25
+    done
+    if ! mountpoint -q "$MNT_POINT"; then
+        echo "$UBLK_OUT"
+        print_fail "[$fs] ublk device $UBLK_DEV did not mount read-only at $MNT_POINT."
+    fi
+    print_pass "[$fs] Image attached as $UBLK_DEV and mounted read-only at $MNT_POINT."
+
+    # --- Step 5: verify checksums through the read-only mount ---
+    print_info "Step 5 [$fs]: Verifying file checksums through the read-only mount..."
+
+    # File listing must be exactly the recorded test files (dirs such as
+    # ext4's lost+found are not regular files and are ignored).
+    expected_files=$({ grep '^file ' "$MANIFEST" | awk '{print $2}'; echo tail_probe.bin; } | sort)
+    actual_files=$(find "$MNT_POINT" -maxdepth 1 -type f -printf '%f\n' | sort)
+    if [ "$expected_files" != "$actual_files" ]; then
+        print_fail "[$fs] File listing mismatch:
+expected:
+$expected_files
+actual:
+$actual_files"
+    fi
+
+    while read -r kind fname arg sha; do
+        psize=$(stat -c %s "$MNT_POINT/$fname")
+        if [ "$kind" = "file" ]; then
+            if [ "$psize" -ne "$arg" ]; then
+                print_fail "[$fs] $fname size ($psize) != recorded $arg."
+            fi
+            restored_sha=$(sha256sum "$MNT_POINT/$fname" | awk '{print $1}')
+        elif [ "$kind" = "probe" ]; then
+            if [ "$psize" -ne $((arg + PROBE_CHUNK)) ]; then
+                print_fail "[$fs] $fname size ($psize) != $((arg + PROBE_CHUNK)) (sparse layout lost)."
+            fi
+            restored_sha=$(tail -c "$PROBE_CHUNK" "$MNT_POINT/$fname" | sha256sum | awk '{print $1}')
+        else
+            print_fail "[$fs] Unknown manifest entry: $kind $fname $arg $sha"
+        fi
+        if [ "$restored_sha" != "$sha" ]; then
+            print_fail "[$fs] Checksum mismatch for $fname: recorded=$sha restored=$restored_sha"
+        fi
+        print_info "  $fname sha256 = $restored_sha [OK]"
+    done < "$MANIFEST"
+    print_pass "[$fs] All file checksums match through the read-only image mount."
+
+    # --- Step 6: stop the ublk daemon and verify cleanup ---
+    # Do NOT run a plain umount here: on a read-only ext4 mount over a
+    # read-only device, umount(2) blocks in the filesystem's
+    # failed-journal-write retry loop, and racing it against the daemon's
+    # own signal-handler teardown (which lazy-detaches with MNT_DETACH
+    # precisely to avoid that block, see src/ublkimg.c do_umount) wedges
+    # both.  The device is read-only, so a lazy detach is always safe:
+    # just SIGTERM the daemon and let its handler unmount and stop the
+    # device (imgfuse.test does the same).
+    print_info "Step 6 [$fs]: Stopping ublk daemon (pid $UBLK_PID)..."
+    kill -TERM "$UBLK_PID" 2>/dev/null || true
+    ok=0
+    # up to 30s: libublksrv queue threads may linger up to
+    # UBLKSRV_IO_IDLE_SECS (20s) after STOP_DEV (src/ublkimg.c)
+    for _ in $(seq 1 120); do
+        if [ ! -e "$UBLK_DEV" ] && ! daemon_alive "$UBLK_PID" && ! mountpoint -q "$MNT_POINT"; then
+            ok=1
+            break
+        fi
+        sleep 0.25
+    done
+    if [ "$ok" -ne 1 ]; then
+        # Do NOT escalate to SIGKILL here: killing a wedged ublk daemon
+        # makes the kernel tear down the device while a lazily-detached
+        # ext4 superblock is still alive; fs_bdev_mark_dead ->
+        # ext4_force_shutdown -> jbd2_write_superblock then submits a
+        # WRITE into the dying device whose server is already inside
+        # io_uring_cancel — a kernel-level deadlock that wedges sync()
+        # system-wide and only a reboot clears (observed on 6.12).
+        print_warn "[$fs] daemon did not stop within 30s; it may be wedged."
+        print_fail "[$fs] ublk cleanup failed (device/mount/daemon still around).
+Manual cleanup: kill the daemon shown above, verify 'ls /dev/ublkb*' is
+empty, then unmount/rm leftovers; if processes stay in D state, reboot."
+    fi
+    print_pass "[$fs] ublk daemon stopped, $UBLK_DEV released."
+done
+
+# --- Final Success ---
+print_info "==================================================="
+print_pass " All large-image ublk mount + checksum tests passed!"
+print_info " filesystems tested: $FS_LIST"
+print_info "==================================================="
+
+exit 0
