@@ -1,6 +1,11 @@
+#ifndef PTC_BITMAP_H
+#define PTC_BITMAP_H
+
 #include <string.h>
 #include <limits.h>
+#include <stdlib.h>
 #include <stdio.h>
+#include "ptc-runtime.h"
 
 #define PART_BYTES_PER_LONG ((int)sizeof(unsigned long))
 #define PART_BITS_PER_BYTE  (8)
@@ -36,10 +41,9 @@ pc_test_bit(unsigned long int nr, unsigned long *bitmap,
 {
 	if (!bitmap)
 		return -1;
-	if (nr >= total){
-	    printf("test block %lu out of boundary(%llu)\n", nr, total);
-		exit(1);
-	}
+	if (nr >= total)
+		ptc_runtime_fail(PTC_ERR_FAILED,
+				 "test block %lu out of boundary(%llu)\n", nr, total);
 	unsigned long offset = nr / PART_BITS_PER_LONG;
 	unsigned long bit = nr & (PART_BITS_PER_LONG - 1);
 	return (bitmap[offset] >> bit) & 1;
@@ -51,10 +55,9 @@ pc_set_bit(unsigned long int nr, unsigned long *bitmap,
 {
 	if (!bitmap)
 		return;
-	if (nr >= total){
-	    printf("set block %lu out of boundary(%llu)\n", nr, total);
-		exit(1);
-	}
+	if (nr >= total)
+		ptc_runtime_fail(PTC_ERR_FAILED,
+				 "set block %lu out of boundary(%llu)\n", nr, total);
 	unsigned long offset = nr / PART_BITS_PER_LONG;
 	unsigned long bit = nr & (PART_BITS_PER_LONG - 1);
 	bitmap[offset] |= 1UL << bit;
@@ -66,10 +69,9 @@ pc_clear_bit(unsigned long int nr, unsigned long *bitmap,
 {
 	if (!bitmap)
 		return;
-	if (nr >= total){
-	    printf("clear block %lu out of boundary(%llu)\n", nr, total);
-		exit(1);
-	}
+	if (nr >= total)
+		ptc_runtime_fail(PTC_ERR_FAILED,
+				 "clear block %lu out of boundary(%llu)\n", nr, total);
 	unsigned long offset = nr / PART_BITS_PER_LONG;
 	unsigned long bit = nr & (PART_BITS_PER_LONG - 1);
 	bitmap[offset] &= ~(1UL << bit);
@@ -197,3 +199,5 @@ contiguous:
 	return 1;
 #endif
 }
+
+#endif /* PTC_BITMAP_H */

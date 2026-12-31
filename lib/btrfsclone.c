@@ -35,6 +35,7 @@
 #include "partclone.h"
 #include "btrfsclone.h"
 #include "progress.h"
+#include "ptc-runtime.h"
 #include "fs_common.h"
 
 struct btrfs_fs_info *info;
@@ -42,7 +43,7 @@ struct btrfs_root *root;
 struct btrfs_path path = { 0 };
 int block_size = 0;
 uint64_t dev_size = 0;
-unsigned long long total_block = 0;
+static unsigned long long total_block = 0;
 
 extern progress_bar prog;
 static unsigned long long walk_items = 0;
@@ -52,7 +53,7 @@ static double est_total = 0;
 static double est_done_sum = 0;
 static double est_current = 0;
 static int bitmap_phase = 0;
-static int bitmap_done = 0;
+static volatile int bitmap_done = 0;
 
 /* rough work estimate of a tree from its root node: nritems scaled by a
  * presumed fanout per level; only used for fuzzy progress weighting */
@@ -66,7 +67,7 @@ static double root_item_weight(struct extent_buffer *eb)
     return est > 0 ? est : 1;
 }
 
-void *thread_update_bitmap_pui(void *arg);
+static void *thread_update_bitmap_pui(void *arg);
 
 /// Cache of logical extents already pushed through check_extent_bitmap().
 /// Snapshots re-enumerate the same shared extents once per snapshot, and the
@@ -551,9 +552,12 @@ void read_bitmap(char* device, file_system_info fs_info, unsigned long* bitmap, 
     est_current = 0;
     bitmap_phase = 0;
     bitmap_done = 0;
+    unreadable_tree_blocks = 0;
     bres = pthread_create(&prog_bitmap_thread, NULL, thread_update_bitmap_pui, NULL);
     if (bres) {
 	log_mesg(0, 1, 1, fs_opt.debug, "%s, %i, thread create error\n", __func__, __LINE__);
+    } else {
+	ptc_runtime_track_thread(prog_bitmap_thread, &bitmap_done);
     }
 
     fs_open(device);
@@ -731,6 +735,8 @@ no_node:
     //csum_bitmap(bitmap, root);
     btrfs_release_path(&path);
     bitmap_done = 1;
+    pthread_join(prog_bitmap_thread, NULL);
+    ptc_runtime_untrack_thread(prog_bitmap_thread);
     cache_tree_free_extents(&visited_extents, visited_extents_free);
     update_pui(&prog, 1, 1, 1);
     log_mesg(1, 0, 0, fs_opt.debug, "%s: bitmap roots = %lu, est items = %.0f, walked items = %llu\n", __FILE__, roots_total, est_total, walk_items);
@@ -759,7 +765,7 @@ void read_super_blocks(char* device, file_system_info* fs_info)
     log_mesg(0, 0, 0, fs_opt.debug, "%s: fs_close\n", __FILE__);
 }
 
-void *thread_update_bitmap_pui(void *arg){
+static void *thread_update_bitmap_pui(void *arg){
 
     static const unsigned long long stage_floor[] = { 1 * 100, 5 * 100, 10 * 100, 15 * 100 };
     unsigned long long display;
@@ -778,8 +784,8 @@ void *thread_update_bitmap_pui(void *arg){
 	    display = 15 * 100 + (unsigned long long)(frac * 85 * 100);
 	}
 	update_pui(&prog, display, display, 0);
-	sleep(2);
+	ptc_runtime_wait_stop(&bitmap_done, 2);
     }
-    pthread_exit("exit");
+    return NULL;
 }
 

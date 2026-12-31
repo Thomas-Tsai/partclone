@@ -1,3 +1,4 @@
 # List of source files which contain translatable strings.
-src/progress.c
-src/partclone.c
+lib/progress.c
+lib/partclone.c
+lib/engine.c

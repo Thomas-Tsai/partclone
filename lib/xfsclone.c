@@ -19,6 +19,7 @@
 #include "partclone.h"
 #include "xfsclone.h"
 #include "progress.h"
+#include "ptc-runtime.h"
 #include "fs_common.h"
 
 #undef crc32
@@ -26,8 +27,8 @@ int	source_fd = -1;
 int     first_residue;
 extern progress_bar prog;
 unsigned long long checked;
-unsigned long long total_block;
-int bitmap_done = 0;
+static unsigned long long total_block;
+volatile int bitmap_done = 0;
 unsigned long* xfs_bitmap;
 
 xfs_mount_t     *mp;
@@ -37,7 +38,7 @@ unsigned int    source_blocksize;       /* source filesystem blocksize */
 unsigned int    source_sectorsize;      /* source disk sectorsize */
 
 
-void *thread_update_bitmap_pui(void *arg);
+static void *thread_update_bitmap_pui(void *arg);
 #define rounddown(x, y) (((x)/(y))*(y))
 
 void get_sb(xfs_sb_t *sbp, xfs_off_t off, int size, xfs_agnumber_t agno)
@@ -414,6 +415,8 @@ void read_bitmap(char* device, file_system_info fs_info, unsigned long* bitmap, 
     bres = pthread_create(&prog_bitmap_thread, NULL, thread_update_bitmap_pui, NULL);
     if(bres){
 	    log_mesg(0, 1, 1, fs_opt.debug, "%s, %i, thread create error\n", __func__, __LINE__);
+    } else {
+	    ptc_runtime_track_thread(prog_bitmap_thread, &bitmap_done);
     }
 
     fs_open(device);
@@ -435,15 +438,17 @@ void read_bitmap(char* device, file_system_info fs_info, unsigned long* bitmap, 
 
     fs_close();
     bitmap_done = 1;
+    pthread_join(prog_bitmap_thread, NULL);
+    ptc_runtime_untrack_thread(prog_bitmap_thread);
     update_pui(&prog, 1, 1, 1);
 
 }
-void *thread_update_bitmap_pui(void *arg){
+static void *thread_update_bitmap_pui(void *arg){
 
     while (bitmap_done == 0) {
 	update_pui(&prog, checked, checked, 0);
-	sleep(2);
+	ptc_runtime_wait_stop(&bitmap_done, 2);
     }
-    pthread_exit("exit");
+    return NULL;
 }
 

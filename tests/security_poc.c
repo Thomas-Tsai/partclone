@@ -3,15 +3,15 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <limits.h>
-#include "src/partclone.h"
-#include "src/checksum.h"
+#include "partclone.h"
+#include "checksum.h"
 
 #define pc_BITS_TO_BYTES(bits) (((bits) + 7) / 8)
 
 // --- CRC32 Implementation (copied from src/checksum.c) ---
 static uint32_t crc_tab32[256] = { 0 };
 
-void init_crc32(uint32_t* seed) {
+void init_crc32(void* seed) {
     if (crc_tab32[0] == 0) {
         uint32_t init_crc, init_p;
         uint32_t i, j;
@@ -27,7 +27,10 @@ void init_crc32(uint32_t* seed) {
             crc_tab32[i] = init_crc;
         }
     }
-    *seed = 0xFFFFFFFF;
+    {
+        uint32_t value = 0xFFFFFFFF;
+        memcpy(seed, &value, sizeof(value));
+    }
 }
 
 uint32_t crc32(uint32_t seed, void* buffer, long size) {

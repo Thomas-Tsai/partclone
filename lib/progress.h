@@ -55,6 +55,7 @@ typedef struct prog_stat_t prog_stat_t;
 
 extern int open_pui(int pui, unsigned long res);
 extern void close_pui(int pui);
+extern void ptc_pui_close_hook(void *data);
 extern void update_pui(struct progress_bar *prog, unsigned long long copied, unsigned long long current, int done);
 
 /// initial progress bar

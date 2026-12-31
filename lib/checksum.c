@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <pthread.h>
 
 #include "partclone.h" // for log_mesg() & cmd_opt
 #ifdef HAVE_XXHASH
@@ -105,28 +106,35 @@ const char *get_checksum_str(int checksum_mode) {
  * Initialise pc_crc32 lookup table if it is not already done and initialise seed
  * the the default implementation seed value
  */
-void init_crc32(uint32_t* seed) {
+static pthread_once_t crc_tab_once = PTHREAD_ONCE_INIT;
 
-	if (crc_tab32[0] == 0) {
-		/// initial crc table
-		uint32_t init_crc, init_p;
-		uint32_t i, j;
-		init_p = 0xEDB88320L;
+static void init_crc_tab32(void)
+{
+	/// initial crc table
+	uint32_t init_crc, init_p;
+	uint32_t i, j;
+	init_p = 0xEDB88320L;
 
-		for (i = 0; i < 256; i++) {
-			init_crc = i;
-			for (j = 0; j < 8; j++) {
-				if (init_crc & 0x00000001L)
-					init_crc = ( init_crc >> 1 ) ^ init_p;
-				else
-					init_crc = init_crc >> 1;
-			}
-
-			crc_tab32[i] = init_crc;
+	for (i = 0; i < 256; i++) {
+		init_crc = i;
+		for (j = 0; j < 8; j++) {
+			if (init_crc & 0x00000001L)
+				init_crc = ( init_crc >> 1 ) ^ init_p;
+			else
+				init_crc = init_crc >> 1;
 		}
-	}
 
-	*seed = CRC32_SEED;
+		crc_tab32[i] = init_crc;
+	}
+}
+
+void init_crc32(void *seed) {
+	uint32_t value = CRC32_SEED;
+
+	pthread_once(&crc_tab_once, init_crc_tab32);
+	/* The checksum buffer is often an unaligned byte array; use memcpy
+	 * instead of a possibly misaligned uint32_t store. */
+	memcpy(seed, &value, sizeof(value));
 }
 
 /**
@@ -142,11 +150,11 @@ void init_checksum(int checksum_mode, unsigned char* seed, int debug) {
 	switch(checksum_mode) {
 
 	case CSM_CRC32:
-		init_crc32((uint32_t*)seed);
+		init_crc32(seed);
 		break;
 
 	case CSM_CRC32_0001:
-		init_crc32((uint32_t*)seed);
+		init_crc32(seed);
 		break;
 
 #ifdef HAVE_XXHASH
@@ -219,13 +227,21 @@ void update_checksum(unsigned char* checksum, char* buf, int size) {
 
 	switch(cs_mode)
 	{
-	case CSM_CRC32:
-		*(uint32_t*)checksum = pc_crc32(*(uint32_t*)checksum, (unsigned char*)buf, size);
+	case CSM_CRC32: {
+		uint32_t value;
+		memcpy(&value, checksum, sizeof(value));
+		value = pc_crc32(value, (unsigned char*)buf, size);
+		memcpy(checksum, &value, sizeof(value));
 		break;
+	}
 
-	case CSM_CRC32_0001:
-		*(uint32_t*)checksum = crc32_0001(*(uint32_t*)checksum, (unsigned char*)buf, size);
+	case CSM_CRC32_0001: {
+		uint32_t value;
+		memcpy(&value, checksum, sizeof(value));
+		value = crc32_0001(value, (unsigned char*)buf, size);
+		memcpy(checksum, &value, sizeof(value));
 		break;
+	}
 
 #ifdef HAVE_XXHASH
 	case CSM_XXH64:
@@ -250,9 +266,11 @@ void finalize_checksum(unsigned char* checksum) {
 	switch(cs_mode)
 	{
 #ifdef HAVE_XXHASH
-	case CSM_XXH64:
-		*(XXH64_hash_t*)checksum = XXH64_digest(xxh64_state);
+	case CSM_XXH64: {
+		XXH64_hash_t hash = XXH64_digest(xxh64_state);
+		memcpy(checksum, &hash, sizeof(hash));
 		break;
+	}
 
 	case CSM_XXH128:
 		{

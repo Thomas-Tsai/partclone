@@ -9,6 +9,7 @@ LT_INIT
 AM_PROG_AR
 AM_GNU_GETTEXT_VERSION([0.19])
 AM_GNU_GETTEXT([external])
+AC_DEFINE_UNQUOTED([GETTEXT_PACKAGE], ["$PACKAGE"], [Gettext package/domain name])
 AC_PROG_CC
 AM_PROG_CC_C_O
 AM_PROG_AS
@@ -73,6 +74,12 @@ fi
 
 dnl Check for uuid
 PKG_CHECK_MODULES([UUID], [uuid], [], [AC_MSG_ERROR([uuid library not found])])
+
+dnl Optional libblkid: filesystem detection and disk image helpers
+PKG_CHECK_MODULES([BLKID], [blkid], [have_blkid=yes], [have_blkid=no])
+if test "$have_blkid" = yes; then
+    AC_DEFINE([HAVE_BLKID], [1], [libblkid available])
+fi
 
 ## Intel ISA-L ##
 AC_ARG_ENABLE([isal],
@@ -637,6 +644,7 @@ AC_CHECK_HEADERS([ncurses.h], ,
 )
 AC_CHECK_LIB([ncursesw], [initscr], ,
     AC_MSG_ERROR([*** Ncursesw library (libncursesw5) not found]))
+AC_DEFINE([HAVE_LIBNCURSESW], [1], [Enable ncursesw text user interface])
 fi
 
 ##libcrypto##
@@ -710,9 +718,23 @@ fi
 AC_SUBST([bashcompdir])
 AM_CONDITIONAL([ENABLE_BASH_COMPLETION], [test -n "$bashcompdir"])
 
+## Common headers used throughout the bundled backend code ##
+AC_CHECK_HEADERS([ctype.h fcntl.h grp.h libintl.h limits.h linux/magic.h \
+                  linux/types.h locale.h mntent.h mqueue.h paths.h pwd.h \
+                  semaphore.h stdlib.h string.h strings.h sys/ioctl.h \
+                  sys/mount.h sys/time.h syslog.h sys/stat.h time.h unistd.h \
+                  byteswap.h sys/sysmacros.h sys/utsname.h sys/xattr.h \
+                  sys/acl.h sys/types.h sys/statvfs.h scsi/sg.h \
+                  linux/limits.h linux/hdreg.h linux/posix_acl.h \
+                  linux/blkzoned.h ftw.h attr/xattr.h blkid/blkid.h \
+                  stdint.h stdio.h inttypes.h ncurses.h])
+AC_CHECK_FUNCS([lseek64 setmntent reallocarray])
+
 AC_CONFIG_HEADERS([config.h])
 AC_CONFIG_FILES([
 	Makefile
+	lib/Makefile
+	lib/partclone.pc
 	src/Makefile
 	po/Makefile.in
 	docs/Makefile

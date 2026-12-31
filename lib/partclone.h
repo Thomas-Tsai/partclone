@@ -11,6 +11,9 @@
  * (at your option) any later version.
  */
 
+#ifndef PARTCLONE_H
+#define PARTCLONE_H
+
 #include <stdio.h>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -148,6 +151,7 @@ struct cmd_opt
     int reseed_checksum;
     unsigned long blocks_per_checksum;
     unsigned long device_size;
+
 };
 typedef struct cmd_opt cmd_opt;
 
@@ -280,6 +284,28 @@ typedef file_system_info_v2 file_system_info;
 typedef image_options_v2    image_options;
 
 extern image_options img_opt;
+/// global command line options, defined by the library (see engine.c)
+extern cmd_opt opt;
+
+/**
+ * ptc_cli_mode:
+ * @PTC_CLI_MODE_FULL: the classic full featured tool (clone/restore/dev-to-dev/domain).
+ * @PTC_CLI_MODE_RESTORE: partclone.restore.
+ * @PTC_CLI_MODE_CHKIMG: partclone.chkimg.
+ * @PTC_CLI_MODE_DD: partclone.dd (defaults to the dd-like mode).
+ *
+ * The command line front ends now share a single implementation of the option
+ * parser; this selects the default mode and the accepted option set.
+ */
+typedef enum {
+	PTC_CLI_MODE_FULL    = 0,
+	PTC_CLI_MODE_RESTORE = 1u << 0,
+	PTC_CLI_MODE_CHKIMG  = 1u << 1,
+	PTC_CLI_MODE_DD      = 1u << 2
+} ptc_cli_mode;
+
+extern void ptc_parse_options(int argc, char **argv, cmd_opt *opt, ptc_cli_mode mode);
+extern void ptc_opt_init(cmd_opt *opt);
 
 extern void usage(void);
 extern void print_version(void);
@@ -364,6 +390,8 @@ extern void print_partclone_info(cmd_opt opt);
 extern void print_file_system_info(file_system_info fs_info, cmd_opt opt);
 /// print image info
 extern void print_image_info(image_head_v2 img_head, image_options img_opt, cmd_opt opt);
+/// format a byte size into a short human readable string (11 bytes)
+extern void print_readable_size_str(unsigned long long size_byte, char *new_size_str);
 /// print option
 extern void print_opt(cmd_opt opt);
 /// print finish mesg
@@ -401,3 +429,5 @@ extern void update_bt_info(bt_info_t * bt, unsigned long long offset,
  * @return    0 on success, non-zero on failure (logged but non-fatal)
  */
 extern int post_clone_fixup(int* dfw, file_system_info fs_info, cmd_opt opt);
+
+#endif /* PARTCLONE_H */

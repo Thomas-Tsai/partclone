@@ -13,9 +13,10 @@
 set -e
 
 # --- Configuration ---
+SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 POC_GENERATOR="create_poc"
-POC_GENERATOR_SRC="./security_poc.c"
-RESTORE_BIN="../src/partclone.restore"
+POC_GENERATOR_SRC="$SCRIPT_DIR/security_poc.c"
+RESTORE_BIN="${PTC_BIN_DIR:-../src}/partclone.restore"
 LOG_FILE="/tmp/partclone_test.log"
 
 # Define the types of vulnerabilities to test for each image version
@@ -46,9 +47,6 @@ function cleanup() {
 
 # --- Main Script Logic ---
 
-# Ensure we are in the script's directory
-cd "$(dirname "$0")"
-
 # Register a trap to clean up files on script exit (including errors)
 trap cleanup EXIT
 
@@ -58,7 +56,7 @@ if [ ! -f "${RESTORE_BIN}" ]; then
 fi
 
 print_info "Compiling the PoC generator..."
-gcc -o ${POC_GENERATOR} ${POC_GENERATOR_SRC} -I.. -I../src -Wall -g
+gcc -o ${POC_GENERATOR} ${POC_GENERATOR_SRC} -I. -I.. -I"$SCRIPT_DIR/.." -I"$SCRIPT_DIR/../lib" -Wall -g
 if [ $? -ne 0 ]; then
     print_fail "Failed to compile PoC generator."
 fi

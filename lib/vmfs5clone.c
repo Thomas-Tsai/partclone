@@ -22,6 +22,7 @@
 #include "partclone.h"
 #include "reiser4clone.h"
 #include "progress.h"
+#include "ptc-runtime.h"
 #include "fs_common.h"
 
 vmfs_fs_t *fs;
@@ -30,7 +31,7 @@ unsigned long *blk_bitmap;
 extern progress_bar   prog;        /// progress_bar structure defined in progress.h
 unsigned long long checked;
 void *thread_update_bitmap_pui(void *arg);
-int bitmap_done = 0;
+volatile int bitmap_done = 0;
 unsigned long long total_block = 0;
 
 /* Forward declarations */
@@ -366,6 +367,8 @@ void read_bitmap(char* device, file_system_info fs_info, unsigned long* bitmap, 
     bres = pthread_create(&prog_bitmap_thread, NULL, thread_update_bitmap_pui, NULL);
     if(bres){
 	    log_mesg(0, 1, 1, fs_opt.debug, "%s, %i, thread create error\n", __func__, __LINE__);
+    } else {
+	    ptc_runtime_track_thread(prog_bitmap_thread, &bitmap_done);
     }
 
     /// add base
@@ -404,6 +407,8 @@ void read_bitmap(char* device, file_system_info fs_info, unsigned long* bitmap, 
 
     fs_close();
     bitmap_done = 1;
+    pthread_join(prog_bitmap_thread, NULL);
+    ptc_runtime_untrack_thread(prog_bitmap_thread);
     update_pui(&prog, 1, 1, 1);
 
     log_mesg(3, 0, 0, fs_opt.debug, "checked block %llu\n", checked);
@@ -449,8 +454,8 @@ void *thread_update_bitmap_pui(void *arg){
 
     while (bitmap_done == 0) {
 	update_pui(&prog, checked, checked, 0);
-	sleep(4);
+	ptc_runtime_wait_stop(&bitmap_done, 4);
     }
-    pthread_exit("exit");
+    return NULL;
 }
 
