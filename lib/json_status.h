@@ -32,6 +32,11 @@
 extern int json_status_init(const char *path, const file_system_info *fs_info, const cmd_opt *opt);
 
 /**
+ * Disable JSON status output and forget the referenced fs_info/opt.
+ */
+extern void json_status_reset(void);
+
+/**
  * Write one JSON snapshot unconditionally (state given by caller).
  */
 extern void json_status_emit(progress_bar *prog, unsigned long long copied, unsigned long long current, const char *state);

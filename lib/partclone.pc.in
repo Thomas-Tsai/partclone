@@ -1,0 +1,11 @@
+prefix=@prefix@
+exec_prefix=@exec_prefix@
+libdir=@libdir@
+includedir=@includedir@
+
+Name: partclone
+Description: Partition cloning library (libpartclone)
+Version: @PACKAGE_VERSION@
+Libs: -L${libdir} -lpartclone
+Libs.private: @OPENSSL_LIBS@ @ZLIB_LIBS@ @ZSTD_LIBS@ @XXHASH_LIBS@ @ISAL_LIBS@ @BLKID_LIBS@ @UUID_LIBS@ @LIBINTL@
+Cflags: -I${includedir}/partclone

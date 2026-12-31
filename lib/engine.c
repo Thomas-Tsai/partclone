@@ -39,6 +39,8 @@
 #include <dirent.h>
 #include <limits.h>
 #include <time.h>
+#include "ptc-i18n.h"
+#include "ptc-runtime.h"
 
 /**
  * progress.h - only for progress bar
@@ -58,6 +60,7 @@ _Atomic int done;
 
 #include "partclone.h"
 #include "json_status.h"
+#include "engine.h"
 
 /// cmd_opt structure defined in partclone.h
 cmd_opt opt;
@@ -68,6 +71,29 @@ cmd_opt opt;
 #include "fs_common.h"
 /// cmd_opt structure defined in partclone.h
 fs_cmd_opt fs_opt;
+
+/// optional progress callback used by the client API
+static ptc_progress_func engine_progress_cb;
+static void *engine_progress_data;
+
+/// optional cancellation callback used by the client API
+static ptc_cancel_func engine_cancel_cb;
+static void *engine_cancel_data;
+static int engine_cancelled;
+
+/**
+ * engine_poll_cancel - has the caller requested cancellation?
+ *
+ * Cheap to call between block strips; once set the flag stays set.
+ */
+static int engine_poll_cancel(void)
+{
+	ptc_runtime_check_pending();
+	if (!engine_cancelled && engine_cancel_cb != NULL &&
+	    engine_cancel_cb(engine_cancel_data))
+		engine_cancelled = 1;
+	return engine_cancelled;
+}
 
 /**
  * Report a fatal condition that --force must not bypass and exit.
@@ -80,16 +106,24 @@ fs_cmd_opt fs_opt;
  */
 static void fatal_zero_blocks(int debug, const char *reason)
 {
-	log_mesg(0, 1, 1, debug, "Error: %s. Refusing to continue; this check cannot be bypassed with --force.\n", reason);
+	log_mesg(0, 1, 1, debug, _("Error: %s. Refusing to continue; this check cannot be bypassed with --force.\n"), reason);
 	close_ncurses();
-	fprintf(stderr, "Partclone fail, please check %s !\n", opt.logfile);
+	fprintf(stderr, _("Partclone fail, please check %s !\n"), opt.logfile);
 	exit(1);
 }
 
 /**
- * main function - for clone or restore data
+ * ptc_engine_run - for clone or restore data using an already parsed cmd_opt.
  */
-int main(int argc, char **argv) {
+int ptc_engine_run(const ptc_fs_backend *backend, ptc_progress_func progress,
+		   ptc_cancel_func cancelled, void *user_data) {
+	engine_progress_cb = progress;
+	engine_progress_data = user_data;
+	engine_cancel_cb = cancelled;
+	engine_cancel_data = user_data;
+	engine_cancelled = 0;
+	done = 0;
+
 #ifdef MEMTRACE
 	setenv("MALLOC_TRACE", "partclone_mtrace.log", 1);
 	mtrace();
@@ -115,14 +149,14 @@ int main(int argc, char **argv) {
         int                     ret = 0;
         time_t                  now = time(&now);
 
-	static const char *const bad_sectors_warning_msg =
-		"*************************************************************************\n"
-		"* WARNING: The disk has bad sectors. This means physical damage on the  *\n"
-		"* disk surface caused by deterioration, manufacturing faults, or        *\n"
-		"* another reason. The reliability of the disk may remain stable or      *\n"
-		"* degrade quickly. Use the --rescue option to efficiently save as much  *\n"
-		"* data as possible!                                                     *\n"
-		"*************************************************************************\n";
+	const char *const bad_sectors_warning_msg =
+		_("*************************************************************************\n"
+		  "* WARNING: The disk has bad sectors. This means physical damage on the  *\n"
+		  "* disk surface caused by deterioration, manufacturing faults, or        *\n"
+		  "* another reason. The reliability of the disk may remain stable or      *\n"
+		  "* degrade quickly. Use the --rescue option to efficiently save as much  *\n"
+		  "* data as possible!                                                     *\n"
+		  "*************************************************************************\n");
 
 	file_system_info fs_info;   /// description of the file system
 	image_options    img_opt;
@@ -133,10 +167,9 @@ int main(int argc, char **argv) {
 	init_image_options(&img_opt);
 
 	/**
-	 * get option and assign to opt structure
-	 * check parameter and read from argv
+	 * The caller (the command line tool or the PtcClient API) is responsible for
+	 * parsing the options into #opt and for selecting the filesystem backend.
 	 */
-	parse_options(argc, argv, &opt);
 
 	/**
 	 * if "-d / --debug" given
@@ -147,6 +180,10 @@ int main(int argc, char **argv) {
 	fs_opt.debug = debug;
 	fs_opt.ignore_fschk = opt.ignore_fschk;
 	fs_opt.use_backup_boot = opt.use_backup_boot;
+
+	if ((opt.clone || opt.dd || opt.domain || opt.ddd) && backend == NULL) {
+		log_mesg(0, 1, 1, debug, _("No filesystem backend selected for this operation.\n"));
+	}
 
 	//if(opt.debug)
 	open_log(opt.logfile);
@@ -171,16 +208,17 @@ int main(int argc, char **argv) {
 		pui = TEXT;
 		log_mesg(1, 0, 0, debug, "Open Ncurses User Interface Error.\n");
 	}
+	ptc_runtime_add_cleanup(ptc_pui_close_hook, (void *)(intptr_t)pui);
 
 	/// print partclone info
 	print_partclone_info(opt);
 
-#ifndef CHKIMG
-	if (geteuid() != 0)
-		log_mesg(0, 0, 1, debug, "You are not logged as root. You may have \"access denied\" errors when working.\n");
-	else
-		log_mesg(1, 0, 0, debug, "UID is root.\n");
-#endif
+	if (!opt.chkimg) {
+		if (geteuid() != 0)
+			log_mesg(0, 0, 1, debug, _("You are not logged as root. You may have \"access denied\" errors when working.\n"));
+		else
+			log_mesg(1, 0, 0, debug, "UID is root.\n");
+	}
 
 	/// ignore checksum
 	if (opt.ignore_crc)
@@ -197,22 +235,25 @@ int main(int argc, char **argv) {
 	log_mesg(1, 0, 0, debug, "source=%s, target=%s \n", source, target);
 	dfr = open_source(source, &opt);
 	if (dfr == -1) {
-		log_mesg(0, 1, 1, debug, "Error exit\n");
+		log_mesg(0, 1, 1, debug, _("Error exit\n"));
 	}
+	ptc_runtime_track_fd(dfr);
 
-#ifndef CHKIMG
-	dfw = open_target(target, &opt);
-	if (opt.blockfile == 0) {
-	    if (dfw == -1) {
-		log_mesg(0, 1, 1, debug, "Error exit\n");
-	    }
+	if (!opt.chkimg) {
+		dfw = open_target(target, &opt);
+		if (opt.blockfile == 0) {
+		    if (dfw == -1) {
+			log_mesg(0, 1, 1, debug, _("Error exit\n"));
+		    }
+		}
+		if (dfw >= 0)
+			ptc_runtime_track_fd(dfw);
+		if (strcmp(target, "-") == 0) {
+			target_stdout = 1;
+		}
+	} else {
+		dfw = -1;
 	}
-	if (strcmp(target, "-") == 0) {
-		target_stdout = 1;
-	}
-#else
-	dfw = -1;
-#endif
 
 	/**
 	 * get partition information like super block, bitmap from device or image file.
@@ -230,10 +271,10 @@ int main(int argc, char **argv) {
 		cs_reseed = img_opt.reseed_checksum;
 
 		log_mesg(1, 0, 0, debug, "Initial image hdr - get Super Block from partition\n");
-		log_mesg(0, 0, 1, debug, "Reading Super Block\n");
+		log_mesg(0, 0, 1, debug, _("Reading Super Block\n"));
 
 		/// get Super Block information from partition
-		read_super_blocks(source, &fs_info);
+		backend->read_super_blocks(source, &fs_info);
 
 		if (fs_info.totalblock == 0)
 			fatal_zero_blocks(debug, "source resolves to zero blocks (device size is zero or unreadable)");
@@ -253,15 +294,16 @@ int main(int argc, char **argv) {
 		/// alloc a memory to store bitmap
 		bitmap = pc_alloc_bitmap(fs_info.totalblock);
 		if (bitmap == NULL) {
-			log_mesg(0, 1, 1, debug, "%s, %i, not enough memory\n", __func__, __LINE__);
+			log_mesg(0, 1, 1, debug, _("%s, %i, not enough memory\n"), __func__, __LINE__);
 		}
+		ptc_runtime_track_mem(bitmap);
 
 		log_mesg(2, 0, 0, debug, "initial main bitmap pointer %p\n", bitmap);
 		log_mesg(1, 0, 0, debug, "Initial image hdr - read bitmap table\n");
 
 		/// read and check bitmap from partition
-		log_mesg(0, 0, 1, debug, "Calculating bitmap... Please wait... \n");
-		read_bitmap(source, fs_info, bitmap, pui);
+		log_mesg(0, 0, 1, debug, _("Calculating bitmap... Please wait... \n"));
+		backend->read_bitmap(source, fs_info, bitmap, pui);
 		update_used_blocks_count(&fs_info, bitmap);
 
 		/* skip check free space while torrent_only on */
@@ -284,7 +326,7 @@ int main(int argc, char **argv) {
 			write_image_bitmap(&dfw, fs_info, img_opt, bitmap, &opt);
 		}
 
-		log_mesg(0, 0, 1, debug, "done!\n");
+		log_mesg(0, 0, 1, debug, _("done!\n"));
 
 	} else if (opt.restore) {
 
@@ -304,30 +346,31 @@ int main(int argc, char **argv) {
 		/// alloc a memory to restore bitmap
 		bitmap = pc_alloc_bitmap(fs_info.totalblock);
 		if (bitmap == NULL) {
-			log_mesg(0, 1, 1, debug, "%s, %i, not enough memory\n", __func__, __LINE__);
+			log_mesg(0, 1, 1, debug, _("%s, %i, not enough memory\n"), __func__, __LINE__);
 		}
+		ptc_runtime_track_mem(bitmap);
 
 		log_mesg(2, 0, 0, debug, "initial main bitmap pointer %p\n", bitmap);
 		log_mesg(1, 0, 0, debug, "Initial image hdr - read bitmap table\n");
 
 		/// read and check bitmap from image file
-		log_mesg(0, 0, 1, debug, "Calculating bitmap... Please wait...\n");
+		log_mesg(0, 0, 1, debug, _("Calculating bitmap... Please wait...\n"));
 		load_image_bitmap(&dfr, opt, fs_info, img_opt, bitmap, &img_head);
 
-#ifndef CHKIMG
-		/// check the dest partition size.
-		if (target_stdout)
-			;
-		else if (opt.restore_raw_file)
-			check_free_space(target, fs_info.device_size);
-		else if ((opt.check) && (opt.blockfile == 0))
-			check_size(&dfw, fs_info.device_size);
-		else if (opt.blockfile == 1 && opt.torrent_only == 0)
-			check_free_space(target, fs_info.usedblocks*fs_info.block_size);
-#endif
+		if (!opt.chkimg) {
+			/// check the dest partition size.
+			if (target_stdout)
+				;
+			else if (opt.restore_raw_file)
+				check_free_space(target, fs_info.device_size);
+			else if ((opt.check) && (opt.blockfile == 0))
+				check_size(&dfw, fs_info.device_size);
+			else if (opt.blockfile == 1 && opt.torrent_only == 0)
+				check_free_space(target, fs_info.usedblocks*fs_info.block_size);
+		}
 
 		log_mesg(2, 0, 0, debug, "check main bitmap pointer %p\n", bitmap);
-		log_mesg(0, 0, 1, debug, "done!\n");
+		log_mesg(0, 0, 1, debug, _("done!\n"));
 
 	} else if (opt.dd || opt.domain) {
 
@@ -340,7 +383,7 @@ int main(int argc, char **argv) {
 		log_mesg(1, 0, 1, debug, "Reading Super Block\n");
 
 		/// get Super Block information from partition
-		read_super_blocks(source, &fs_info);
+		backend->read_super_blocks(source, &fs_info);
 
 		if (fs_info.totalblock == 0)
 			fatal_zero_blocks(debug, "source resolves to zero blocks (device size is zero or unreadable)");
@@ -350,15 +393,16 @@ int main(int argc, char **argv) {
 		/// alloc a memory to restore bitmap
 		bitmap = pc_alloc_bitmap(fs_info.totalblock);
 		if (bitmap == NULL) {
-			log_mesg(0, 1, 1, debug, "%s, %i, not enough memory\n", __func__, __LINE__);
+			log_mesg(0, 1, 1, debug, _("%s, %i, not enough memory\n"), __func__, __LINE__);
 		}
+		ptc_runtime_track_mem(bitmap);
 
 		log_mesg(2, 0, 0, debug, "initial main bitmap pointer %p\n", bitmap);
 		log_mesg(1, 0, 0, debug, "Initial image hdr - read bitmap table\n");
 
 		/// read and check bitmap from partition
-		log_mesg(0, 0, 1, debug, "Calculating bitmap... Please wait... ");
-		read_bitmap(source, fs_info, bitmap, pui);
+		log_mesg(0, 0, 1, debug, _("Calculating bitmap... Please wait... "));
+		backend->read_bitmap(source, fs_info, bitmap, pui);
 		update_used_blocks_count(&fs_info, bitmap);
 
 		/// check the dest partition size.
@@ -370,15 +414,15 @@ int main(int argc, char **argv) {
 		}
 
 		log_mesg(2, 0, 0, debug, "check main bitmap pointer %p\n", bitmap);
-		log_mesg(0, 0, 1, debug, "done!\n");
+		log_mesg(0, 0, 1, debug, _("done!\n"));
 	} else if (opt.ddd){
 
 		if (dfr != 0){
 		    fs_info.device_size = get_partition_size(&dfr);
-		    read_super_blocks(source, &fs_info);
+		    backend->read_super_blocks(source, &fs_info);
 		}else{
 		    if (target_stdout) {
-			log_mesg(0, 1, 1, debug, "%s, %i, stdout is not supported\n", __func__, __LINE__);
+			log_mesg(0, 1, 1, debug, _("%s, %i, stdout is not supported\n"), __func__, __LINE__);
 		    }
 		    if (stat(target, &st_dev) != -1) {
 		        if (S_ISBLK(st_dev.st_mode)) 
@@ -388,7 +432,7 @@ int main(int argc, char **argv) {
 		    } else {
 			fs_info.device_size = get_free_space(target);
 		    }
-		    read_super_blocks(target, &fs_info);
+		    backend->read_super_blocks(target, &fs_info);
 		}
 		if (fs_info.totalblock == 0)
 			fatal_zero_blocks(debug, "source resolves to zero blocks (device size is zero or unreadable)");
@@ -400,15 +444,16 @@ int main(int argc, char **argv) {
 		/// alloc a memory to restore bitmap
 		bitmap = pc_alloc_bitmap(fs_info.totalblock);
 		if (bitmap == NULL) {
-			log_mesg(0, 1, 1, debug, "%s, %i, not enough memory\n", __func__, __LINE__);
+			log_mesg(0, 1, 1, debug, _("%s, %i, not enough memory\n"), __func__, __LINE__);
 		}
+		ptc_runtime_track_mem(bitmap);
 
 		log_mesg(2, 0, 0, debug, "initial main bitmap pointer %p\n", bitmap);
 		log_mesg(1, 0, 0, debug, "Initial image hdr - read bitmap table\n");
 
 		/// read and check bitmap from partition
-		log_mesg(0, 0, 1, debug, "Calculating bitmap... Please wait... ");
-		read_bitmap(source, fs_info, bitmap, pui);
+		log_mesg(0, 0, 1, debug, _("Calculating bitmap... Please wait... "));
+		backend->read_bitmap(source, fs_info, bitmap, pui);
 		update_used_blocks_count(&fs_info, bitmap);
 
 		/// check the dest partition size.
@@ -432,7 +477,7 @@ int main(int argc, char **argv) {
 		}
 
 		log_mesg(2, 0, 0, debug, "check main bitmap pointer %p\n", bitmap);
-		log_mesg(0, 0, 1, debug, "done!\n");
+		log_mesg(0, 0, 1, debug, _("done!\n"));
     
 	}
 
@@ -467,7 +512,9 @@ int main(int argc, char **argv) {
 	 */
 	pres = pthread_create(&prog_thread, NULL, thread_update_pui, NULL);
 	if(pres)
-	    log_mesg(0, 1, 1, debug, "%s, %i, thread create error\n", __func__, __LINE__);
+	    log_mesg(0, 1, 1, debug, _("%s, %i, thread create error\n"), __func__, __LINE__);
+	else
+	    ptc_runtime_track_thread(prog_thread, &done);
 
 
 	/**
@@ -494,7 +541,7 @@ int main(int argc, char **argv) {
                 if (opt.read_direct_io == 1){
                     ret = posix_memalign((void **)&read_buffer, BSIZE, (buffer_capacity * block_size));
                     if ( ret < 0 ){
-                        log_mesg(0, 1, 1, debug, "%s, %i, memory for read posix_memalign error\n", __func__, __LINE__);
+                        log_mesg(0, 1, 1, debug, _("%s, %i, memory for read posix_memalign error\n"), __func__, __LINE__);
                     }
                     memset(read_buffer, 0, (buffer_capacity * block_size));
                 } else {
@@ -504,12 +551,14 @@ int main(int argc, char **argv) {
                 write_buffer = (char*)malloc(write_size + cs_size);
 		
                 if (read_buffer == NULL || write_buffer == NULL) {
-			log_mesg(0, 1, 1, debug, "%s, %i, not enough memory\n", __func__, __LINE__);
+			log_mesg(0, 1, 1, debug, _("%s, %i, not enough memory\n"), __func__, __LINE__);
 		}
+		ptc_runtime_track_mem(read_buffer);
+		ptc_runtime_track_mem(write_buffer);
 
 		/// read data from the first block
 		if (lseek(dfr, 0, SEEK_SET) == (off_t)-1)
-			log_mesg(0, 1, 1, debug, "source seek ERROR:%s\n", strerror(errno));
+			log_mesg(0, 1, 1, debug, _("source seek ERROR:%s\n"), strerror(errno));
 
 		log_mesg(0, 0, 0, debug, "Total block %llu\n", blocks_total);
 
@@ -529,6 +578,9 @@ int main(int argc, char **argv) {
 		unsigned long long i, blocks_skip, blocks_read, read_size;
 		unsigned int cs_added = 0, write_offset = 0;
 		off_t offset;
+
+			if (engine_poll_cancel())
+				break;
 
 			/// skip unused blocks
 			for (blocks_skip = 0;
@@ -551,7 +603,7 @@ int main(int argc, char **argv) {
 
 		offset = (off_t)(block_id * block_size);
 		if (lseek(dfr, offset, SEEK_SET) == (off_t)-1)
-			log_mesg(0, 1, 1, debug, "source seek ERROR:%s\n", strerror(errno));
+			log_mesg(0, 1, 1, debug, _("source seek ERROR:%s\n"), strerror(errno));
 
 		/* The last block may be only partially present on the source device
 		 * (e.g. the NTFS Boot Record copy after the end of the volume).
@@ -573,7 +625,7 @@ int main(int argc, char **argv) {
 					} else
 						log_mesg(0, 1, 1, debug, "%s", bad_sectors_warning_msg);
 				} else
-					log_mesg(0, 1, 1, debug, "read error: %s\n", strerror(errno));
+					log_mesg(0, 1, 1, debug, _("read error: %s\n"), strerror(errno));
 		} else if (read_size < blocks_read * block_size) {
 			/* The last block was zero-filled past the device boundary;
 			 * account for the padding so the r_size/w_size check below
@@ -625,7 +677,7 @@ int main(int argc, char **argv) {
 			} else {
 				w_size = write_all(&dfw, write_buffer, write_offset, &opt);
 				if (w_size != write_offset)
-					log_mesg(0, 1, 1, debug, "image write ERROR:%s\n", strerror(errno));
+					log_mesg(0, 1, 1, debug, _("image write ERROR:%s\n"), strerror(errno));
 			}
 
 			/// count copied block
@@ -637,27 +689,31 @@ int main(int argc, char **argv) {
 
 			/// read or write error
 			if (r_size + cs_added * cs_size != w_size)
-				log_mesg(0, 1, 1, debug, "read(%i) and write(%i) different\n", r_size, w_size);
+				log_mesg(0, 1, 1, debug, _("read(%i) and write(%i) different\n"), r_size, w_size);
 
 		} while (1);
 
-		if (opt.blockfile == 1) {
-			torrent_final(&bt.torrent);
-		} else {
-			if (blocks_in_cs > 0) {
+		if (!engine_cancelled) {
+			if (opt.blockfile == 1) {
+				torrent_final(&bt.torrent);
+			} else {
+				if (blocks_in_cs > 0) {
 
-				// Write the checksum for the latest blocks
-				log_mesg(1, 0, 0, debug, "Write the checksum for the latest blocks. size = %i\n", cs_size);
-				finalize_checksum(checksum);
-				char* checksum_str = format_checksum(checksum, cs_size);
-				log_mesg(3, 0, 0, debug, "checksum_code = %s \n", checksum_str);
-				free(checksum_str);
-				w_size = write_all(&dfw, (char*)checksum, cs_size, &opt);
-				if (w_size != cs_size)
-					log_mesg(0, 1, 1, debug, "image write ERROR:%s\n", strerror(errno));
+					// Write the checksum for the latest blocks
+					log_mesg(1, 0, 0, debug, "Write the checksum for the latest blocks. size = %i\n", cs_size);
+					finalize_checksum(checksum);
+					char* checksum_str = format_checksum(checksum, cs_size);
+					log_mesg(3, 0, 0, debug, "checksum_code = %s \n", checksum_str);
+					free(checksum_str);
+					w_size = write_all(&dfw, (char*)checksum, cs_size, &opt);
+					if (w_size != cs_size)
+						log_mesg(0, 1, 1, debug, _("image write ERROR:%s\n"), strerror(errno));
+				}
 			}
 		}
 
+		ptc_runtime_untrack_mem(write_buffer);
+		ptc_runtime_untrack_mem(read_buffer);
 		free(write_buffer);
 		free(read_buffer);
 
@@ -678,17 +734,20 @@ int main(int argc, char **argv) {
 
 		while (total_offset) {
 
+			if (engine_poll_cancel())
+				break;
+
 			if (partial_offset > total_offset)
 				partial_offset = total_offset;
 
 			if (lseek(dfr, partial_offset, SEEK_CUR) == (off_t)-1)
-				log_mesg(0, 1, 1, debug, "source seek ERROR: %s\n", strerror(errno));
+				log_mesg(0, 1, 1, debug, _("source seek ERROR: %s\n"), strerror(errno));
 
 			total_offset -= partial_offset;
 		}
 
 		if (read_all(&dfr, last_block, fs_info.block_size, &opt) != fs_info.block_size)
-			log_mesg(0, 1, 1, debug, "ERROR: source image too short\n");
+			log_mesg(0, 1, 1, debug, _("ERROR: source image too short\n"));
 
 	} else if (opt.restore) {
 
@@ -728,28 +787,31 @@ int main(int argc, char **argv) {
 		//write_buffer = (char*)malloc(buffer_capacity * block_size);
 		posix_memalign((void**)&write_buffer, BSIZE, buffer_capacity * block_size);
 		if (read_buffer == NULL || write_buffer == NULL) {
-			log_mesg(0, 1, 1, debug, "%s, %i, not enough memory\n", __func__, __LINE__);
+			log_mesg(0, 1, 1, debug, _("%s, %i, not enough memory\n"), __func__, __LINE__);
 		}
+		ptc_runtime_track_mem(read_buffer);
+		ptc_runtime_track_mem(write_buffer);
 
 		if (target_stdout) {
 			empty_buffer = malloc(block_size);
 			if (empty_buffer == NULL) {
-				log_mesg(0, 1, 1, debug, "%s, %i, not enough memory\n", __func__, __LINE__);
+				log_mesg(0, 1, 1, debug, _("%s, %i, not enough memory\n"), __func__, __LINE__);
 				// If opt.force is set, log_mesg does not exit. Avoid NULL
 				// pointer dereference in memset below.
 				return -1;
 			}
 			memset(empty_buffer, 0, block_size);
+			ptc_runtime_track_mem(empty_buffer);
 		}
 
-#ifndef CHKIMG
-		/// seek to the first
-		if (opt.blockfile == 0) {
-		    if (skip_bytes(&dfw, empty_buffer, block_size, opt.offset, &opt) != opt.offset){
-			log_mesg(0, 1, 1, debug, "target seek ERROR:%s\n", strerror(errno));
-		    }
+		if (!opt.chkimg) {
+			/// seek to the first
+			if (opt.blockfile == 0) {
+			    if (skip_bytes(&dfw, empty_buffer, block_size, opt.offset, &opt) != opt.offset){
+				log_mesg(0, 1, 1, debug, _("target seek ERROR:%s\n"), strerror(errno));
+			    }
+			}
 		}
-#endif
 
 		/// start restore image file to partition
 		log_mesg(1, 0, 0, debug, "start restore data...\n");
@@ -773,8 +835,10 @@ int main(int argc, char **argv) {
 				buffer_capacity : blocks_used - copied;
 			if (!blocks_read)
 			    break;
+			if (engine_poll_cancel())
+			    break;
 			if (blocks_read < 0)
-			    log_mesg(0, 1, 1, debug, "blocks_read ERROR: impossible size of blocks_read\n");
+			    log_mesg(0, 1, 1, debug, _("blocks_read ERROR: impossible size of blocks_read\n"));
 
 			log_mesg(1, 0, 0, debug, "blocks_read = %d and copied = %lld\n", blocks_read, copied);
 			read_size = cnv_blocks_to_bytes(copied, blocks_read, block_size, &img_opt);
@@ -792,7 +856,7 @@ int main(int argc, char **argv) {
 
 			r_size = read_all(&dfr, read_buffer, read_size, &opt);
 			if (r_size != read_size)
-				log_mesg(0, 1, 1, debug, "read ERROR:%s\n", strerror(errno));
+				log_mesg(0, 1, 1, debug, _("read ERROR:%s\n"), strerror(errno));
 
 			// read buffer is the follows:
 			// <blocks_per_cs><cs1><blocks_per_cs><cs2>...
@@ -829,7 +893,7 @@ int main(int argc, char **argv) {
 				    free(checksum_str);
 				    free(checksum_orig_str);
 					if (memcmp(read_buffer + read_offset + block_size, checksum, cs_size)) {
-					    log_mesg(0, 1, 1, debug, "checksum error, block_id=%llu...\n ", block_id + i);
+					    log_mesg(0, 1, 1, debug, _("checksum error, block_id=%llu...\n "), block_id + i);
 					}
 
 					read_offset += cs_size;
@@ -855,7 +919,7 @@ int main(int argc, char **argv) {
 				log_mesg(1, 0, 0, debug, "checksum_code.orig = %s \n", checksum_orig_str);
 				free(checksum_str);
 				free(checksum_orig_str);
-				log_mesg(0, 1, 1, debug, "checksum error, block_id=%llu...\n ", block_id + i);
+				log_mesg(0, 1, 1, debug, _("checksum error, block_id=%llu...\n "), block_id + i);
 			    }
 
 			}
@@ -871,16 +935,16 @@ int main(int argc, char **argv) {
 				     !pc_test_bit(block_id + blocks_skip, bitmap, fs_info.totalblock);
 				     blocks_skip++);
 
-#ifndef CHKIMG
-				/// skip empty blocks
-				if (blocks_write == 0) {
-				    if (opt.blockfile == 0 && blocks_skip > 0 && skip_blocks(&dfw, empty_buffer, block_size, blocks_skip, &opt, &block_id) < 0) {
-					log_mesg(0, 1, 1, debug, "target seek ERROR:%s\n", strerror(errno));
-				    } else if (opt.blockfile == 1 && blocks_skip > 0) 
-                                        block_id += blocks_skip; 
-                                    blocks_skip = 0;
+				if (!opt.chkimg) {
+					/// skip empty blocks
+					if (blocks_write == 0) {
+					    if (opt.blockfile == 0 && blocks_skip > 0 && skip_blocks(&dfw, empty_buffer, block_size, blocks_skip, &opt, &block_id) < 0) {
+						log_mesg(0, 1, 1, debug, _("target seek ERROR:%s\n"), strerror(errno));
+					    } else if (opt.blockfile == 1 && blocks_skip > 0) 
+						block_id += blocks_skip; 
+					    blocks_skip = 0;
+					}
 				}
-#endif
 				if (blocks_skip > 0)
 				    block_id += blocks_skip;
 
@@ -891,7 +955,7 @@ int main(int argc, char **argv) {
 				     pc_test_bit(block_id + blocks_write, bitmap, fs_info.totalblock);
 				     blocks_write++);
 
-#ifndef CHKIMG
+			if (!opt.chkimg) {
 			// write blocks
 			if (blocks_write > 0) {
 				unsigned int write_size = blocks_write * block_size;
@@ -926,12 +990,12 @@ int main(int argc, char **argv) {
 				}
 				if (w_size != write_size) {
 						if (!opt.skip_write_error)
-							log_mesg(0, 1, 1, debug, "write block %llu ERROR:%s\n", block_id + blocks_written, strerror(errno));
+							log_mesg(0, 1, 1, debug, _("write block %llu ERROR:%s\n"), block_id + blocks_written, strerror(errno));
 						else
-							log_mesg(0, 0, 1, debug, "skip write block %llu error:%s\n", block_id + blocks_written, strerror(errno));
+							log_mesg(0, 0, 1, debug, _("skip write block %llu error:%s\n"), block_id + blocks_written, strerror(errno));
 					}
 				}
-#endif
+			}
 
 				blocks_written += blocks_write;
 				block_id += blocks_write;
@@ -941,30 +1005,38 @@ int main(int argc, char **argv) {
 		} while(1);
 
 		// finish SHA1 for torrent info
-		if (opt.blockfile == 1) {
+		if (opt.blockfile == 1 && !engine_cancelled) {
 			torrent_final(&bt.torrent);
 		}
+		ptc_runtime_untrack_mem(read_buffer);
+		ptc_runtime_untrack_mem(write_buffer);
 		free(read_buffer);
 		free(write_buffer);
 		if (empty_buffer) {
+		    if (engine_cancelled) {
+			ptc_runtime_untrack_mem(empty_buffer);
+			free(empty_buffer);
+		    } else {
 		    if (block_id < blocks_total && skip_blocks(&dfw, empty_buffer, block_size, blocks_total - block_id, &opt, &block_id) < 0) {
-			log_mesg(0, 0, 1, debug, "target seek ERROR:%s\n", strerror(errno));
+			log_mesg(0, 0, 1, debug, _("target seek ERROR:%s\n"), strerror(errno));
 		    }
 		    if (block_id * block_size < fs_info.device_size && skip_bytes(&dfw, empty_buffer, block_size, fs_info.device_size - block_id * block_size, &opt) != fs_info.device_size - block_id * block_size) {
-			log_mesg(0, 0, 1, debug, "target seek ERROR:%s\n", strerror(errno));
+			log_mesg(0, 0, 1, debug, _("target seek ERROR:%s\n"), strerror(errno));
 		    }
+		    ptc_runtime_untrack_mem(empty_buffer);
 		    free(empty_buffer);
+		    }
 		}
 
-#ifndef CHKIMG
-		/// restore_raw_file option
-		if (opt.restore_raw_file && !pc_test_bit(blocks_total - 1, bitmap, fs_info.totalblock)) {
-		    if (ftruncate(dfw, (off_t)fs_info.device_size) == -1){
-			log_mesg(0, 0, 1, debug, "ftruncate ERROR:%s\n", strerror(errno));
-		    }
-		    log_mesg(1, 0, 0, debug, "ftruncate:%llu\n", (off_t)fs_info.device_size);
+		if (!opt.chkimg && !engine_cancelled) {
+			/// restore_raw_file option
+			if (opt.restore_raw_file && !pc_test_bit(blocks_total - 1, bitmap, fs_info.totalblock)) {
+			    if (ftruncate(dfw, (off_t)fs_info.device_size) == -1){
+				log_mesg(0, 0, 1, debug, _("ftruncate ERROR:%s\n"), strerror(errno));
+			    }
+			    log_mesg(1, 0, 0, debug, "ftruncate:%llu\n", (off_t)fs_info.device_size);
+			}
 		}
-#endif
 
 	} else if (opt.dd) {
 
@@ -977,7 +1049,7 @@ int main(int argc, char **argv) {
                 if ((opt.read_direct_io == 1) || (opt.write_direct_io == 1)){
                     ret = posix_memalign((void **)&buffer, BSIZE, (buffer_capacity * block_size));
                     if ( ret < 0 ){
-                        log_mesg(0, 1, 1, debug, "%s, %i, memory for read posix_memalign error\n", __func__, __LINE__);
+                        log_mesg(0, 1, 1, debug, _("%s, %i, memory for read posix_memalign error\n"), __func__, __LINE__);
                     }
                     memset(buffer, 0, (buffer_capacity * block_size));
                 } else {
@@ -985,26 +1057,26 @@ int main(int argc, char **argv) {
                 }
 
 		if (buffer == NULL) {
-			log_mesg(0, 1, 1, debug, "%s, %i, not enough memory\n", __func__, __LINE__);
+			log_mesg(0, 1, 1, debug, _("%s, %i, not enough memory\n"), __func__, __LINE__);
 		}
+		ptc_runtime_track_mem(buffer);
 
 		if (target_stdout) {
 			empty_buffer = malloc(block_size);
 			if (empty_buffer == NULL) {
-				log_mesg(0, 1, 1, debug, "%s, %i, not enough memory\n", __func__, __LINE__);
-				// If opt.force is set, log_mesg does not exit. Avoid NULL
-				// pointer dereference in memset below.
+				log_mesg(0, 1, 1, debug, _("%s, %i, not enough memory\n"), __func__, __LINE__);
 				return -1;
 			}
 			memset(empty_buffer, 0, block_size);
+			ptc_runtime_track_mem(empty_buffer);
 		}
 
 		block_id = 0;
 
 		if (lseek(dfr, 0, SEEK_SET) == (off_t)-1)
-			log_mesg(0, 1, 1, debug, "source seek ERROR:%d\n", strerror(errno));
+			log_mesg(0, 1, 1, debug, _("source seek ERROR:%d\n"), strerror(errno));
 		if (skip_bytes(&dfw, empty_buffer, block_size, opt.offset, &opt) != opt.offset) {
-			log_mesg(0, 1, 1, debug, "target seek ERROR:%s\n", strerror(errno));
+			log_mesg(0, 1, 1, debug, _("target seek ERROR:%s\n"), strerror(errno));
 		}
 
 		log_mesg(0, 0, 0, debug, "Total block %llu\n", blocks_total);
@@ -1015,6 +1087,9 @@ int main(int argc, char **argv) {
 			/// scan bitmap
 			unsigned long long blocks_skip, blocks_read, read_size, write_size;
 			off_t offset;
+
+			if (engine_poll_cancel())
+				break;
 
 			/// skip unused blocks
 			for (blocks_skip = 0;
@@ -1027,7 +1102,7 @@ int main(int argc, char **argv) {
 
 			if (blocks_skip) {
 				if (skip_blocks(&dfw, empty_buffer, block_size, blocks_skip, &opt, &block_id) < 0) {
-					log_mesg(0, 1, 1, debug, "target seek ERROR:%s\n", strerror(errno));
+					log_mesg(0, 1, 1, debug, _("target seek ERROR:%s\n"), strerror(errno));
 				}
 			}
 
@@ -1042,7 +1117,7 @@ int main(int argc, char **argv) {
 
 			offset = (off_t)(block_id * block_size);
 			if (lseek(dfr, offset, SEEK_SET) == (off_t)-1)
-				log_mesg(0, 1, 1, debug, "source seek ERROR:%s\n", strerror(errno));
+				log_mesg(0, 1, 1, debug, _("source seek ERROR:%s\n"), strerror(errno));
 
 			/* The last block may be only partially present on the
 			 * source device (e.g. the NTFS Boot Record copy after
@@ -1065,7 +1140,7 @@ int main(int argc, char **argv) {
 					} else
 						log_mesg(0, 1, 1, debug, "%s", bad_sectors_warning_msg);
 				} else
-					log_mesg(0, 1, 1, debug, "source read ERROR %s\n", strerror(errno));
+					log_mesg(0, 1, 1, debug, _("source read ERROR %s\n"), strerror(errno));
 			} else if (read_size < blocks_read * block_size) {
 				/* Account for the zero-filled padding so the
 				 * r_size/w_size check below compares whole blocks. */
@@ -1084,9 +1159,9 @@ int main(int argc, char **argv) {
 			w_size = write_all(&dfw, buffer, write_size, &opt);
 			if (w_size != (int)write_size) {
 				if (opt.skip_write_error)
-					log_mesg(0, 0, 1, debug, "skip write block %lli error:%s\n", block_id, strerror(errno));
+					log_mesg(0, 0, 1, debug, _("skip write block %lli error:%s\n"), block_id, strerror(errno));
 				else
-					log_mesg(0, 1, 1, debug, "write block %lli ERROR:%s\n", block_id, strerror(errno));
+					log_mesg(0, 1, 1, debug, _("write block %lli ERROR:%s\n"), block_id, strerror(errno));
 			} else if (write_size < blocks_read * block_size) {
 				/* Account for the padding not written past the
 				 * device boundary (see the read side above). */
@@ -1102,27 +1177,34 @@ int main(int argc, char **argv) {
 			/// read or write error
 			if (r_size != w_size) {
 				if (opt.skip_write_error)
-					log_mesg(0, 0, 1, debug, "read and write different\n");
+					log_mesg(0, 0, 1, debug, _("read and write different\n"));
 				else
-					log_mesg(0, 1, 1, debug, "read and write different\n");
+					log_mesg(0, 1, 1, debug, _("read and write different\n"));
 			}
 		} while (1);
 
+		ptc_runtime_untrack_mem(buffer);
 		free(buffer);
 		if (empty_buffer) {
+		    if (engine_cancelled) {
+			ptc_runtime_untrack_mem(empty_buffer);
+			free(empty_buffer);
+		    } else {
 			if (block_id < blocks_total && skip_blocks(&dfw, empty_buffer, block_size, blocks_total - block_id, &opt, &block_id) < 0) {
-				log_mesg(0, 0, 1, debug, "write empty ERROR:%s\n", strerror(errno));
+				log_mesg(0, 0, 1, debug, _("write empty ERROR:%s\n"), strerror(errno));
 			}
 			if (block_id * block_size < fs_info.device_size && skip_bytes(&dfw, empty_buffer, block_size, fs_info.device_size - block_id * block_size, &opt) != fs_info.device_size - block_id * block_size) {
-				log_mesg(0, 0, 1, debug, "write empty ERROR:%s\n", strerror(errno));
+				log_mesg(0, 0, 1, debug, _("write empty ERROR:%s\n"), strerror(errno));
 			}
+			ptc_runtime_untrack_mem(empty_buffer);
 			free(empty_buffer);
+		    }
 		}
 
 		/// restore_raw_file option
-		if (opt.restore_raw_file && !pc_test_bit(blocks_total - 1, bitmap, fs_info.totalblock)) {
+		if (!engine_cancelled && opt.restore_raw_file && !pc_test_bit(blocks_total - 1, bitmap, fs_info.totalblock)) {
 		    if (ftruncate(dfw, (off_t)fs_info.device_size) == -1){
-			log_mesg(0, 0, 1, debug, "ftruncate ERROR:%s\n", strerror(errno));
+			log_mesg(0, 0, 1, debug, _("ftruncate ERROR:%s\n"), strerror(errno));
 		    }
 		    log_mesg(1, 0, 0, debug, "ftruncate:%llu\n", (off_t)fs_info.device_size);
 		}
@@ -1143,6 +1225,8 @@ int main(int argc, char **argv) {
 		// start logging the used/unused areas
 		cmp = pc_test_bit(0, bitmap, fs_info.totalblock);
 		for (block_id = 0; block_id <= fs_info.totalblock; block_id++) {
+			if (engine_poll_cancel())
+				break;
 			if (block_id < fs_info.totalblock) {
 				nx_current = pc_test_bit(block_id, bitmap, fs_info.totalblock);
 				if (nx_current)
@@ -1171,7 +1255,7 @@ int main(int argc, char **argv) {
                 if ((opt.read_direct_io == 1) || (opt.write_direct_io == 1)){
                     ret = posix_memalign((void **)&buffer, BSIZE, (blocks_in_buffer * block_size));
                     if ( ret < 0 ){
-                        log_mesg(0, 1, 1, debug, "%s, %i, memory for read posix_memalign error\n", __func__, __LINE__);
+                        log_mesg(0, 1, 1, debug, _("%s, %i, memory for read posix_memalign error\n"), __func__, __LINE__);
                     }
                     memset(buffer, 0, (blocks_in_buffer * block_size));
                 } else {
@@ -1179,8 +1263,9 @@ int main(int argc, char **argv) {
                 }
 
 		if (buffer == NULL) {
-			log_mesg(0, 1, 1, debug, "%s, %i, not enough memory\n", __func__, __LINE__);
+			log_mesg(0, 1, 1, debug, _("%s, %i, not enough memory\n"), __func__, __LINE__);
 		}
+		ptc_runtime_track_mem(buffer);
 
 		block_id = 0;
 
@@ -1196,6 +1281,9 @@ int main(int argc, char **argv) {
 		do {
 			/// scan bitmap
 			unsigned long long blocks_read, read_size, write_size;
+
+			if (engine_poll_cancel())
+				break;
 
 			/// read chunk from source
 			for (blocks_read = 0;
@@ -1243,7 +1331,7 @@ int main(int argc, char **argv) {
                                     }
 				    break;
 				} else
-					log_mesg(0, 1, 1, debug, "source read ERROR %s\n", strerror(errno));
+					log_mesg(0, 1, 1, debug, _("source read ERROR %s\n"), strerror(errno));
 			} else if (read_size < blocks_read * block_size) {
 				/* Account for the zero-filled padding so the
 				 * r_size/w_size check below compares whole blocks. */
@@ -1273,9 +1361,9 @@ int main(int argc, char **argv) {
 			}
 			if (w_size != (int)((opt.blockfile == 1) ? blocks_read * block_size : write_size)) {
 				if (opt.skip_write_error)
-					log_mesg(0, 0, 1, debug, "skip write block %lli error:%s\n", block_id, strerror(errno));
+					log_mesg(0, 0, 1, debug, _("skip write block %lli error:%s\n"), block_id, strerror(errno));
 				else
-					log_mesg(0, 1, 1, debug, "write block %lli ERROR:%s\n", block_id, strerror(errno));
+					log_mesg(0, 1, 1, debug, _("write block %lli ERROR:%s\n"), block_id, strerror(errno));
 			} else if ((opt.blockfile == 0) && write_size < blocks_read * block_size) {
 				/* Account for the padding not written past the
 				 * device boundary (see the read side above). */
@@ -1291,23 +1379,24 @@ int main(int argc, char **argv) {
 			/// read or write error
 			if (r_size != w_size) {
 				if (opt.skip_write_error)
-					log_mesg(0, 0, 1, debug, "read and write different\n");
+					log_mesg(0, 0, 1, debug, _("read and write different\n"));
 				else
-					log_mesg(0, 1, 1, debug, "read and write different\n");
+					log_mesg(0, 1, 1, debug, _("read and write different\n"));
 			}
 		} while (1);
 
 		// finish SHA1 for torrent info
-		if (opt.blockfile == 1) {
+		if (opt.blockfile == 1 && !engine_cancelled) {
 			torrent_final(&bt.torrent);
 		}
 
+		ptc_runtime_untrack_mem(buffer);
 		free(buffer);
 
 		/// restore_raw_file option
-		if (opt.restore_raw_file && !pc_test_bit(blocks_total - 1, bitmap, fs_info.totalblock)) {
+		if (!engine_cancelled && opt.restore_raw_file && !pc_test_bit(blocks_total - 1, bitmap, fs_info.totalblock)) {
 		    if (ftruncate(dfw, (off_t)fs_info.device_size) == -1){
-			log_mesg(0, 0, 1, debug, "ftruncate ERROR:%s\n", strerror(errno));
+			log_mesg(0, 0, 1, debug, _("ftruncate ERROR:%s\n"), strerror(errno));
 		    }
 		    log_mesg(1, 0, 0, debug, "ftruncate:%llu\n", (off_t)fs_info.device_size);
 		}
@@ -1318,60 +1407,90 @@ int main(int argc, char **argv) {
 
 	done = 1;
 	pres = pthread_join(prog_thread, &p_result);
+	ptc_runtime_untrack_thread(prog_thread);
+	ptc_runtime_check_pending();
 	if(pres)
-	    log_mesg(0, 1, 1, debug, "%s, %i, thread join error\n", __func__, __LINE__);
+	    log_mesg(0, 1, 1, debug, _("%s, %i, thread join error\n"), __func__, __LINE__);
 	update_pui(&prog, copied, block_id, done);
 	json_status_finish(&prog, copied, block_id);
-#ifndef CHKIMG
-	sync_data(dfw, &opt);
-#endif
-	print_finish_info(opt);
-
-#ifndef CHKIMG
-	/// Filesystem-specific post-clone fixups (e.g. HFS+ alternate volume
-	/// header must be copied to the end of a larger target device).
-	/// Only meaningful when writing to a block device (dd / restore / ddd);
-	/// the default no-op returns 0 for image-file targets and clone mode.
-	if (dfw != -1) {
-		if (post_clone_fixup(&dfw, fs_info, opt) != 0)
-			log_mesg(0, 0, 1, debug, "%s: post_clone_fixup reported a non-fatal error\n", __func__);
-		/// Make sure the fixup bytes are durable before close.
+	if (!opt.chkimg && !engine_cancelled)
 		sync_data(dfw, &opt);
+	if (!engine_cancelled)
+		print_finish_info(opt);
+
+	if (!opt.chkimg && !engine_cancelled) {
+		/// Filesystem-specific post-clone fixups (e.g. HFS+ alternate volume
+		/// header must be copied to the end of a larger target device).
+		/// Only meaningful when writing to a block device (dd / restore / ddd);
+		/// the default no-op returns 0 for image-file targets and clone mode.
+		if (dfw != -1) {
+			const ptc_fs_backend *fixup =
+				ptc_fs_backend_by_magic(fs_info.fs);
+			if (fixup != NULL && fixup->post_clone_fixup != NULL) {
+				if (fixup->post_clone_fixup(&dfw, fs_info, opt) != 0)
+					log_mesg(0, 0, 1, debug, _("%s: post_clone_fixup reported a non-fatal error\n"), __func__);
+			}
+			/// Make sure the fixup bytes are durable before close.
+			sync_data(dfw, &opt);
+		}
 	}
-#endif
 
 	/// close source
+	ptc_runtime_untrack_fd(dfr);
 	close(dfr);
 	/// close target
-	if (dfw != -1)
+	if (dfw != -1) {
+		ptc_runtime_untrack_fd(dfw);
 		close_target(dfw);
+	}
 	/// free bitmp
+	ptc_runtime_untrack_mem(bitmap);
 	free(bitmap);
+	ptc_runtime_remove_cleanup(ptc_pui_close_hook, (void *)(intptr_t)pui);
 	close_pui(pui);
-#ifndef CHKIMG
-	fprintf(stderr, "Cloned successfully.\n");
-#else
-	printf("Checked successfully.\n");
-#endif
+	if (engine_cancelled)
+		log_mesg(0, 0, 1, debug, _("Operation cancelled.\n"));
+	else if (!ptc_runtime_is_captured()) {
+		if (!opt.chkimg)
+			fprintf(stderr, _("Cloned successfully.\n"));
+		else
+			printf(_("Checked successfully.\n"));
+	}
         now = time(&now);
         ptm = gmtime(&now);
         log_mesg(1, 0, 0, debug, "Partclone log finish at UTC %s", asctime(ptm));
-	if (opt.debug)
-		close_log();
+	close_log();
 #ifdef MEMTRACE
 	muntrace();
 #endif
 	release_checksum();
-	return 0;      /// finish
+	return engine_cancelled ? -2 : 0;      /// finish
 }
 
 void *thread_update_pui(void *arg) {
+	int fresh = opt.fresh > 0 ? (int)opt.fresh : 1;
 
+	(void)arg;
 	while (!done) {
 		if (!opt.quiet)
 			update_pui(&prog, copied, block_id, done);
 		json_status_update(&prog, copied, block_id, JSON_STATE_RUNNING);
-		sleep(opt.fresh);
+		if (engine_progress_cb != NULL)
+			engine_progress_cb(copied, prog.total, engine_progress_data);
+		ptc_runtime_wait_stop(&done, fresh);
 	}
-	pthread_exit("exit");
+	return NULL;
+}
+
+int ptc_engine_run_named(const char *backend_name, ptc_progress_func progress,
+                         ptc_cancel_func cancelled, void *user_data) {
+	const ptc_fs_backend *backend = NULL;
+
+	if (backend_name != NULL) {
+		backend = ptc_fs_backend_lookup(backend_name);
+		if (backend == NULL)
+			log_mesg(0, 1, 1, opt.debug,
+			         _("Unknown filesystem backend: %s\n"), backend_name);
+	}
+	return ptc_engine_run(backend, progress, cancelled, user_data);
 }

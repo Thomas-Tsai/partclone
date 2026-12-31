@@ -20,10 +20,10 @@
 #include <math.h>
 #include "config.h"
 #include "progress.h"
-#include "gettext.h"
-#define _(STRING) gettext(STRING)
+#include "ptc-i18n.h"
 #include "partclone.h"
 #include "json_status.h"
+#include "ptc-runtime.h"
 
 #ifdef HAVE_LIBNCURSESW
 #include <ncurses.h>
@@ -96,6 +96,11 @@ extern void close_pui(int pui){
     if (pui == NCURSES){
         close_ncurses();
     }
+}
+
+/// Cleanup hook used by the capture boundary on fatal unwind.
+extern void ptc_pui_close_hook(void *data){
+    close_pui((int)(intptr_t)data);
 }
 
 extern void update_pui(struct progress_bar *prog, unsigned long long copied, unsigned long long current, int done){
@@ -235,14 +240,19 @@ extern void progress_update(struct progress_bar *prog, unsigned long long copied
     char clear_buf = ' ';
     prog_stat_t prog_stat;
 
+    /* Library mode reports progress through PtcCallbacks, never on the
+     * terminal. */
+    if (ptc_runtime_is_captured())
+        return;
+
     memset(&prog_stat, 0, sizeof(prog_stat_t));
     progress_calculate_stat(prog, copied, current, done, &prog_stat);
 
     if (done != 1){
 	prog->resolution_time = time(0);
 	setlocale(LC_ALL, "");
-	bindtextdomain(PACKAGE, LOCALEDIR);
-	textdomain(PACKAGE);
+	bindtextdomain(GETTEXT_PACKAGE, LOCALEDIR);
+	textdomain(GETTEXT_PACKAGE);
 
 	fprintf(stderr, "\r%80c\r", clear_buf);
 	fprintf(stderr, _("Elapsed: %s, Remaining: %s, Completed: %6.2f%%"), prog_stat.Eformated, prog_stat.Rformated, prog_stat.percent);
@@ -256,8 +266,8 @@ extern void progress_update(struct progress_bar *prog, unsigned long long copied
 	}
     } else {
 	setlocale(LC_ALL, "");
-	bindtextdomain(PACKAGE, LOCALEDIR);
-	textdomain(PACKAGE);
+	bindtextdomain(GETTEXT_PACKAGE, LOCALEDIR);
+	textdomain(GETTEXT_PACKAGE);
 
 	fprintf(stderr, "\r%80c\r", clear_buf);
 	fprintf(stderr, _("Elapsed: %s, Remaining: %s, Completed: 100.00%%"), prog_stat.Eformated, prog_stat.Rformated);
@@ -282,6 +292,8 @@ extern void progress_update(struct progress_bar *prog, unsigned long long copied
 extern void Ncurses_progress_update(struct progress_bar *prog, unsigned long long copied, unsigned long long current, int done)
 {
 #ifdef HAVE_LIBNCURSESW
+    if (ptc_runtime_is_captured())
+        return;
 
     char *block = "                                                                    ";
     int x = 0;

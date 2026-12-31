@@ -41,11 +41,11 @@
 #include <errno.h>
 #include <inttypes.h>
 #include <assert.h>
-#include "gettext.h"
+#include "ptc-i18n.h"
+#include "ptc-runtime.h"
 #include <linux/fs.h>
 #include <sys/types.h>
 #include <dirent.h>
-#define _(STRING) gettext(STRING)
 //#define PACKAGE "partclone"
 #include "version.h"
 #include "partclone.h"
@@ -102,7 +102,7 @@ static int ncurses_log_hist_aligned = 1;
 #define OPT_PROG_SEC 1004
 #define OPT_JSON_STATUS 1005
 #define OPT_JSON_FRESH 1006
-#define OPT_USE_BACKUP_BOOT 1007
+#define OPT_USE_BACKUP_BOOT 1014
 //
 //enum {
 //	OPT_OFFSET_DOMAIN = 1000
@@ -244,26 +244,13 @@ void print_readable_size_str(unsigned long long size_byte, char *new_size_str) {
  */
 void usage(void) {
 	fprintf(stderr, "%s v%s http://partclone.org\nUsage: %s [OPTIONS]\n"
-#ifdef CHKIMG
-		"    Check partclone image.\n"
-#else
-#ifdef RESTORE
-		"    Restore partclone image to a device or standard output.\n"
-#else
-		"    Efficiently clone to an image, device or standard output.\n"
-#endif
-#endif
+		"    Efficiently clone/restore a partition to/from an image, device or stdout.\n"
 		"\n"
-#ifndef CHKIMG
 		"    -o,  --output FILE      Output FILE\n"
 		"    -O   --overwrite FILE   Output FILE, overwriting if exists\n"
 		"    -W   --restore_raw_file create special raw file for loop device\n"
-#endif
 		"    -s,  --source FILE      Source FILE\n"
 		"    -L,  --logfile FILE     Log FILE\n"
-#ifndef CHKIMG
-#ifndef RESTORE
-#ifndef DD
 		"    -c,  --clone            Save to the special image format\n"
 		"    -r,  --restore          Restore from the special image format\n"
 		"    -b,  --dev-to-dev       Local device to device copy mode\n"
@@ -272,6 +259,7 @@ void usage(void) {
 		"    -D,  --domain           Create ddrescue domain log from source device\n"
 		"         --offset_domain=X  Add offset X (bytes) to domain log values\n"
 		"    -R,  --rescue           Continue clone while disk read errors\n"
+		"    -S,  --device-size      Define device size\n"
 		"    -aX  --checksum-mode=X  Checksum formula to use to add error detection\n"
 		"                            where X:\n"
 		"                            0: No checksum (no slowdown, smallest image)\n"
@@ -283,24 +271,17 @@ void usage(void) {
 		"    -kX  --blocks-per-checksum=X\n"
 		"                            Write one checksum for every X blocks\n"
 		"    -K,  --no-reseed        Do not reseed the checksum at each write (TEST)\n"
-#else
-		"    -S,  --device-size      Define device size\n"
-#endif
-#endif
 		"    -w,  --skip_write_error Continue restore while write errors\n"
-#endif
 		"    -dX, --debug=X          Set the debug level to X = [0|1|2]\n"
 		"    -C,  --no_check         Don't check device size and free space\n"
 #ifdef HAVE_LIBNCURSESW
 		"    -N,  --ncurses          Using Ncurses User Interface\n"
 #endif
-#ifndef CHKIMG
 		"    -I,  --ignore_fschk     Ignore filesystem check\n"
 		"         --use-backup-boot  Use the backup boot sector when the primary\n"
 		"                            one is damaged (ntfs, exfat, fat32)\n"
                 "         --write-direct-io  Writing data to TARGET partition without cache\n"
                 "         --read-direct-io   Reading data from SOURCE partition without cache\n"
-#endif
 		"    -i,  --ignore_crc       Ignore checksum error\n"
 		"    -F,  --force            Force progress\n"
 		"    -f,  --UI-fresh         Fresh times of progress\n"
@@ -311,12 +292,10 @@ void usage(void) {
 		"                            (default FILE: /var/log/partclone.json)\n"
 		"         --json-fresh=N     JSON status fresh interval in seconds (default: 1)\n"
 		"    -z,  --buffer_size SIZE Read/write buffer size (default: %d)\n"
-#ifndef CHKIMG
 		"    -q,  --quiet            Disable progress message\n"
 		"    -E,  --offset=X         Add offset X (bytes) to OUTPUT\n"
 		"    -T,  --btfiles          Restore block as file for ClonezillaBT\n"
 		"    -t,  --btfiles_torrent  Restore block as file for ClonezillaBT but only generate torrent\n"
-#endif
 		"    -v,  --version          Display partclone version\n"
 		"    -h,  --help             Display this help\n"
 		, get_exec_name(), VERSION, get_exec_name(), DEFAULT_BUFFER_SIZE);
@@ -326,6 +305,16 @@ void usage(void) {
 void print_version(void){
 	printf("Partclone : v%s (%s) \n", VERSION, git_version);
 	exit(0);
+}
+
+/**
+ * ptc_version_string:
+ *
+ * Public accessor for the libpartclone version (see libpartclone.h).
+ */
+const char *ptc_version_string(void)
+{
+	return VERSION;
 }
 
 int convert_to_checksum_mode(unsigned long mode) {
@@ -379,18 +368,43 @@ static void save_program_name(const char* argv0) {
 	}
 }
 
-void parse_options(int argc, char **argv, cmd_opt* opt) {
+/**
+ * ptc_opt_init:
+ * @opt: (out): the option structure to initialise.
+ *
+ * Fills @opt with the same defaults used by ptc_parse_options().  The PtcClient
+ * API (see ptc-client.h) uses this to set up the global #opt before it invokes
+ * the engine directly.
+ */
+void ptc_opt_init(cmd_opt *opt) {
+	memset(opt, 0, sizeof(cmd_opt));
 
-#if CHKIMG
-	static const char *sopt = "-hvd::L:s:f:CFiBz:Nn:";
-#elif RESTORE
-	static const char *sopt = "-hvd::L:o:O:s:f:CFINiqwWBz:E:n:Tt";
-#elif DD
-	static const char *sopt = "-hvd::L:o:O:s:f:CFINiqwWBz:E:n:TtS:a:k:K";
-#else
-	static const char *sopt = "-hvd::L:cx:brDo:O:s:f:RCFINiqwWBz:E:a:k:Kn:Tt";
-#endif
+	opt->debug = 0;
+	opt->offset = 0;
+	opt->rescue = 0;
+	opt->skip_write_error = 0;
+	opt->check = 1;
+	opt->ignore_crc = 0;
+	opt->quiet = 0;
+	opt->no_block_detail = 0;
+	opt->fresh = 2;
+	opt->logfile = "/var/log/partclone.log";
+	opt->json_path = NULL;
+	opt->json_fresh = 1;
+	opt->buffer_size = DEFAULT_BUFFER_SIZE;
+	opt->checksum_mode = CSM_CRC32;
+	opt->reseed_checksum = 1;
+	opt->blocks_per_checksum = 0;
+	opt->blockfile = 0;
+	opt->write_direct_io = 0;
+	opt->read_direct_io = 0;
+	opt->binary_prefix = 0;
+	opt->prog_second = 0;
+}
 
+void ptc_parse_options(int argc, char **argv, cmd_opt* opt, ptc_cli_mode mode) {
+
+	static const char *sopt = "-hvd::L:cx:brDo:O:s:f:RS:CFINiqwWBz:E:a:k:Kn:Tt";
 	static const struct option lopt[] = {
 // common options
 		{ "help",		no_argument,		NULL,   'h' },
@@ -411,10 +425,7 @@ void parse_options(int argc, char **argv, cmd_opt* opt) {
 		{ "read-direct-io",	no_argument,	        NULL,   OPT_READ_DIRECT_IO },
 		{ "json-status",	optional_argument,	NULL,   OPT_JSON_STATUS },
 		{ "json-fresh",		required_argument,	NULL,   OPT_JSON_FRESH },
-// not RESTORE and not CHKIMG
-#ifndef CHKIMG
-#ifndef RESTORE
-#ifndef DD
+// all modes are accepted at runtime; the default mode is selected by the caller
 		{ "clone",		no_argument,		NULL,   'c' },
 		{ "compresscmd",	required_argument,	NULL,	'x' },
 		{ "restore",		no_argument,		NULL,   'r' },
@@ -422,16 +433,10 @@ void parse_options(int argc, char **argv, cmd_opt* opt) {
 		{ "domain",		no_argument,		NULL,   'D' },
 		{ "offset_domain",	required_argument,	NULL,   OPT_OFFSET_DOMAIN },
 		{ "rescue",		no_argument,		NULL,   'R' },
-#else
 		{ "device-size",	required_argument,	NULL,   'S' },
-#endif
 		{ "checksum-mode",       required_argument, NULL, 'a' },
 		{ "blocks-per-checksum", required_argument, NULL, 'k' },
 		{ "no-reseed",           no_argument,       NULL, 'K' },
-#endif
-#endif
-// not CHKIMG
-#ifndef CHKIMG
 		{ "output",		required_argument,	NULL,   'o' },
 		{ "overwrite",		required_argument,	NULL,   'O' },
 		{ "restore_raw_file",	no_argument,		NULL,   'W' },
@@ -442,7 +447,6 @@ void parse_options(int argc, char **argv, cmd_opt* opt) {
 		{ "offset",		required_argument,	NULL,   'E' },
 		{ "btfiles",		no_argument,		NULL,   'T' },
 		{ "btfiles_torrent",	no_argument,		NULL,   't' },
-#endif
 #ifdef HAVE_LIBNCURSESW
 		{ "ncurses",		no_argument,		NULL,   'N' },
 #endif
@@ -452,50 +456,23 @@ void parse_options(int argc, char **argv, cmd_opt* opt) {
     save_program_name(argv[0]);
 
 	int c;
-	int mode = 0;
-	memset(opt, 0, sizeof(cmd_opt));
+	int mode_selected = 0;
+	ptc_opt_init(opt);
 
-	opt->debug = 0;
-	opt->offset = 0;
-	opt->rescue = 0;
-	opt->skip_write_error = 0;
-	opt->check = 1;
-	opt->ignore_crc = 0;
-	opt->quiet = 0;
-	opt->no_block_detail = 0;
-	opt->fresh = 2;
-	opt->logfile = "/var/log/partclone.log";
-	opt->json_path = NULL;
-	opt->json_fresh = 1;
-	opt->buffer_size = DEFAULT_BUFFER_SIZE;
-	opt->checksum_mode = CSM_CRC32;
-	opt->reseed_checksum = 1;
-	opt->blocks_per_checksum = 0;
-	opt->blockfile = 0;
-        opt->write_direct_io = 0;
-        opt->read_direct_io = 0;
-        opt->binary_prefix = 0;
-        opt->prog_second = 0;
-
-
-#ifdef DD
-#ifndef RESTORE
-#ifndef CHKIMG
-    opt->ddd++;
-    opt->checksum_mode = CSM_NONE;
-    mode=1;
-#endif
-#endif
-#endif
-#ifdef RESTORE
-	opt->restore++;
-	mode=1;
-#endif
-#ifdef CHKIMG
-	opt->restore++;
-	opt->chkimg++;
-	mode=1;
-#endif
+	if (mode & PTC_CLI_MODE_RESTORE) {
+		opt->restore++;
+		mode_selected = 1;
+	}
+	if (mode & PTC_CLI_MODE_CHKIMG) {
+		opt->restore++;
+		opt->chkimg++;
+		mode_selected = 1;
+	}
+	if (mode & PTC_CLI_MODE_DD) {
+		opt->ddd++;
+		opt->checksum_mode = CSM_NONE;
+		mode_selected = 1;
+	}
 
 	while ((c = getopt_long(argc, argv, sopt, lopt, NULL)) != -1) {
 		switch (c) {
@@ -557,27 +534,24 @@ void parse_options(int argc, char **argv, cmd_opt* opt) {
                 assert(optarg != NULL);
 				opt->buffer_size = atol(optarg);
 				break;
-#ifndef CHKIMG
-#ifndef RESTORE
-#ifndef DD
 			case 'c':
 				opt->clone++;
-				mode=1;
+				mode_selected=1;
 				break;
 			case 'x':
 				opt->compresscmd = optarg;
 				break;
 			case 'r':
 				opt->restore++;
-				mode=1;
+				mode_selected=1;
 				break;
 			case 'b':
 				opt->dd++;
-				mode=1;
+				mode_selected=1;
 				break;
 			case 'D':
 				opt->domain++;
-				mode=1;
+				mode_selected=1;
 				break;
 			case OPT_OFFSET_DOMAIN:
                 assert(optarg != NULL);
@@ -586,38 +560,33 @@ void parse_options(int argc, char **argv, cmd_opt* opt) {
 			case 'R':
 				opt->rescue++;
 				break;
-#else
 			case 'S':
 				assert(optarg != NULL);
 				opt->device_size = (off_t)strtoull(optarg, NULL, 0);
 				break;
-#endif
 			case 'a':
-#ifdef DD
-				fprintf(stderr, "Warning: checksum-mode option is ignored in DD mode\n");
-#else
-                assert(optarg != NULL);
-				opt->checksum_mode = convert_to_checksum_mode(atol(optarg));
-#endif
+				if (opt->ddd) {
+					fprintf(stderr, "Warning: checksum-mode option is ignored in DD mode\n");
+				} else {
+					assert(optarg != NULL);
+					opt->checksum_mode = convert_to_checksum_mode(atol(optarg));
+				}
 				break;
 			case 'k':
-#ifdef DD
-				fprintf(stderr, "Warning: blocks-per-checksum option is ignored in DD mode\n");
-#else
-                assert(optarg != NULL);
-				opt->blocks_per_checksum = atol(optarg);
-#endif
+				if (opt->ddd) {
+					fprintf(stderr, "Warning: blocks-per-checksum option is ignored in DD mode\n");
+				} else {
+					assert(optarg != NULL);
+					opt->blocks_per_checksum = atol(optarg);
+				}
 				break;
 			case 'K':
-#ifdef DD
-				fprintf(stderr, "Warning: no-reseed option is ignored in DD mode\n");
-#else
-				opt->reseed_checksum = 0;
-#endif
+				if (opt->ddd) {
+					fprintf(stderr, "Warning: no-reseed option is ignored in DD mode\n");
+				} else {
+					opt->reseed_checksum = 0;
+				}
 				break;
-#endif
-#endif
-#ifndef CHKIMG
 			case 'O':
 				opt->overwrite++;
 			case 'o':
@@ -649,7 +618,6 @@ void parse_options(int argc, char **argv, cmd_opt* opt) {
                 assert(optarg != NULL);
 				opt->offset = (off_t)atol(optarg);
 				break;
-#endif
 #ifdef HAVE_LIBNCURSESW
 			case 'N':
 				opt->ncurses = 1;
@@ -661,7 +629,7 @@ void parse_options(int argc, char **argv, cmd_opt* opt) {
 		}
 	}
 
-	if (mode != 1) {
+	if (mode_selected != 1) {
 		usage();
 	}
 
@@ -730,6 +698,15 @@ void parse_options(int argc, char **argv, cmd_opt* opt) {
 		}
 
 	}
+}
+
+/**
+ * parse_options:
+ *
+ * Backward compatible entry point that parses the classic full option set.
+ */
+void parse_options(int argc, char **argv, cmd_opt* opt) {
+	ptc_parse_options(argc, argv, opt, PTC_CLI_MODE_FULL);
 }
 
 /**
@@ -1064,8 +1041,16 @@ void close_ncurses() {
  * close_log	- to close file /var/log/partclone.log
  */
 void open_log(char* source) {
+	if (msg != NULL) {
+		fclose(msg);
+		msg = NULL;
+	}
+	if (source == NULL || source[0] == '\0')
+		return;
 	msg = fopen(source,"w");
 	if (msg == NULL) {
+		if (ptc_runtime_is_captured())
+			ptc_runtime_fail(PTC_ERR_IO, "open logfile %s error\n", source);
 		fprintf(stderr, "open logfile %s error\n", source);
 		exit(1);
 	}
@@ -1076,19 +1061,35 @@ void log_mesg(int log_level, int log_exit, int log_stderr, int debug, const char
 	va_list args;
 	extern cmd_opt opt;
 	char tmp_str[512];
+	int captured = ptc_runtime_is_captured();
 
-	if (log_level > debug && (!log_exit || opt.force))
+	if (log_level > debug && (captured ? !log_exit : (!log_exit || opt.force)))
 		return;
 
 	va_start(args, fmt);
 	vsnprintf(tmp_str, sizeof(tmp_str), fmt, args);
 	va_end(args);
 
+	if (captured) {
+		PtcLogLevel level;
+
+		if (msg != NULL && log_level <= debug)
+			fprintf(msg, "%s", tmp_str);
+		if (msg != NULL)
+			fflush(msg);
+		level = log_exit ? PTC_LOG_ERROR
+		                 : (log_stderr ? PTC_LOG_INFO : PTC_LOG_DEBUG);
+		ptc_runtime_emit_log(level, tmp_str);
+		if (log_exit && !ptc_runtime_in_unwind())
+			ptc_runtime_fail_from_log(tmp_str);
+		return;
+	}
+
 	if (opt.ncurses) {
 #ifdef HAVE_LIBNCURSESW
 		setlocale(LC_ALL, "");
-		bindtextdomain(PACKAGE, LOCALEDIR);
-		textdomain(PACKAGE);
+		bindtextdomain(GETTEXT_PACKAGE, LOCALEDIR);
+		textdomain(GETTEXT_PACKAGE);
 		if ((log_stderr) && (log_level <= debug)) {
 			pthread_mutex_lock(&ncurses_lock);
 			/// keep the message for replay after a terminal resize,
@@ -1117,11 +1118,12 @@ void log_mesg(int log_level, int log_exit, int log_stderr, int debug, const char
 	}
 
 	/// write log to logfile if debug is true
-	if (log_level <= debug)
+	if (msg != NULL && log_level <= debug)
 		fprintf(msg, "%s", tmp_str);
 
 	/// clear message
-	fflush(msg);
+	if (msg != NULL)
+		fflush(msg);
 
 	/// exit if lexit true
 	if ((!opt.force) && log_exit) {
@@ -1132,7 +1134,10 @@ void log_mesg(int log_level, int log_exit, int log_stderr, int debug, const char
 }
 
 void close_log(void) {
-	fclose(msg);
+	if (msg != NULL) {
+		fclose(msg);
+		msg = NULL;
+	}
 }
 
 void load_image_desc_v1(file_system_info* fs_info, image_options* img_opt,
@@ -1230,6 +1235,17 @@ void load_image_desc_v2(file_system_info* fs_info, image_options* img_opt,
 	if (fs_info->usedblocks == 0) {
 		log_mesg(0, 1, 1, opt->debug, "Invalid image: usedblocks is zero.\n");
 	}
+	if (img_opt->bitmap_mode != BM_NONE &&
+	    img_opt->bitmap_mode != BM_BIT &&
+	    img_opt->bitmap_mode != BM_BYTE) {
+		log_mesg(0, 1, 1, opt->debug,
+			 "Invalid image: unknown bitmap mode (%u).\n",
+			 (unsigned int)img_opt->bitmap_mode);
+	}
+	if (img_opt->image_version == 0) {
+		log_mesg(0, 1, 1, opt->debug,
+			 "Invalid image: image_version is 0.\n");
+	}
 
 	if (fs_info->usedblocks > fs_info->totalblock) {
 		log_mesg(0, 1, 1, opt->debug, "Invalid image: usedblocks (%llu) is larger than totalblock (%llu).\n", fs_info->usedblocks, fs_info->totalblock);
@@ -1280,7 +1296,7 @@ void load_image_desc_v2(file_system_info* fs_info, image_options* img_opt,
 /**
  * load the image description from the image file
  *
- * note: img_head is meaning full only when img_opt.image_version is >= 2.
+ * note: img_head is meaningful only when img_opt.image_version is >= 2.
  */
 void load_image_desc(int* ret, cmd_opt* opt, image_head_v2* img_head, file_system_info* fs_info, image_options* img_opt) {
 
@@ -1290,15 +1306,18 @@ void load_image_desc(int* ret, cmd_opt* opt, image_head_v2* img_head, file_syste
 	int img_version;
 
 	r_size = read_all(ret, (char*)&buf_v2, sizeof(buf_v2), opt);
-	if (r_size != sizeof(buf_v2))
+	if (r_size != (int)sizeof(buf_v2))
 		log_mesg(0, 1, 1, debug, "read image_hdr error=%d\n", r_size);
 
 	/// check the image magic
 	if (memcmp(buf_v2.head.magic, IMAGE_MAGIC, IMAGE_MAGIC_SIZE))
 		log_mesg(0, 1, 1, debug, "This is not partclone image.\n");
 
-	assert(buf_v2.head.version != NULL);
-	img_version = atol(buf_v2.head.version);
+	{
+		char version[IMAGE_VERSION_SIZE + 1] = { 0 };
+		memcpy(version, buf_v2.head.version, IMAGE_VERSION_SIZE);
+		img_version = (int)strtol(version, NULL, 10);
+	}
 
 	switch(img_version) {
 
@@ -1310,7 +1329,9 @@ void load_image_desc(int* ret, cmd_opt* opt, image_head_v2* img_head, file_syste
 
 		// read the extra bytes
 		char* p = (char*)&buf_v1;
-		if (read_all(ret, p + sizeof(image_desc_v2), sizeof(image_desc_v1) - sizeof(image_desc_v2), opt) == -1)
+		int extra = (int)(sizeof(image_desc_v1) - sizeof(image_desc_v2));
+		if (extra > 0 &&
+		    read_all(ret, p + sizeof(image_desc_v2), extra, opt) != extra)
 			log_mesg(0, 1, 1, debug, "read image_hdr error=%d\n (%s)", r_size, strerror(errno));
 
 		load_image_desc_v1(fs_info, img_opt, buf_v1.head, buf_v1.fs_info, opt);
@@ -1656,7 +1677,8 @@ unsigned long long get_free_space(char* path){
 	int debug=1;
 
 	if (statvfs(path, &stvfs) == -1) {
-		printf("WARNING: Unknown free space on the destination: %s\n",
+		log_mesg(0, 0, 1, debug,
+			"WARNING: Unknown free space on the destination: %s\n",
 			strerror(errno));
 		return 0;
 	}
@@ -1666,7 +1688,8 @@ unsigned long long get_free_space(char* path){
 		if (S_ISFIFO(statP.st_mode))
 			return 0;
 	} else {
-		printf("WARNING: Couldn't get file info because of the following error: %s\n",
+		log_mesg(0, 0, 1, debug,
+			"WARNING: Couldn't get file info because of the following error: %s\n",
 			strerror(errno));
 	}
 
@@ -1695,7 +1718,8 @@ void check_free_space(char* path, unsigned long long size) {
 		return;
 
 	if (statvfs(path, &stvfs) == -1) {
-		printf("WARNING: Unknown free space on the destination: %s\n",
+		log_mesg(0, 0, 1, debug,
+			"WARNING: Unknown free space on the destination: %s\n",
 			strerror(errno));
 		return;
 	}
@@ -1705,7 +1729,8 @@ void check_free_space(char* path, unsigned long long size) {
 		if (S_ISFIFO(statP.st_mode))
 			return;
 	} else {
-		printf("WARNING: Couldn't get file info because of the following error: %s\n",
+		log_mesg(0, 0, 1, debug,
+			"WARNING: Couldn't get file info because of the following error: %s\n",
 			strerror(errno));
 	}
 
@@ -2387,8 +2412,8 @@ void print_partclone_info(cmd_opt opt) {
 	int debug = opt.debug;
 
 	setlocale(LC_ALL, "");
-	bindtextdomain(PACKAGE, LOCALEDIR);
-	textdomain(PACKAGE);
+	bindtextdomain(GETTEXT_PACKAGE, LOCALEDIR);
+	textdomain(GETTEXT_PACKAGE);
 	log_mesg(0, 0, 1, debug, _("Partclone v%s http://partclone.org\n"), VERSION);
 	if (opt.chkimg)
 		log_mesg(0, 0, 1, debug, _("Starting to check image (%s)\n"), opt.source);	
@@ -2432,8 +2457,8 @@ void print_file_system_info(file_system_info fs_info, cmd_opt opt) {
 	char size_str[11];
 
 	setlocale(LC_ALL, "");
-	bindtextdomain(PACKAGE, LOCALEDIR);
-	textdomain(PACKAGE);
+	bindtextdomain(GETTEXT_PACKAGE, LOCALEDIR);
+	textdomain(GETTEXT_PACKAGE);
 	log_mesg(0, 0, 1, debug, _("File system:  %s\n"), fs_info.fs);
 
 	print_readable_size_str(total*block_s, size_str);
@@ -2456,8 +2481,8 @@ void print_image_info(image_head_v2 img_head, image_options img_opt, cmd_opt opt
 	char bufstr[64];
 
 	setlocale(LC_ALL, "");
-	bindtextdomain(PACKAGE, LOCALEDIR);
-	textdomain(PACKAGE);
+	bindtextdomain(GETTEXT_PACKAGE, LOCALEDIR);
+	textdomain(GETTEXT_PACKAGE);
 
 	log_mesg(0, 0, 1, debug, _("image format:    %04d\n"), img_opt.image_version);
 
@@ -2506,8 +2531,8 @@ void print_finish_info(cmd_opt opt) {
 	int debug = opt.debug;
 
 	setlocale(LC_ALL, "");
-	bindtextdomain(PACKAGE, LOCALEDIR);
-	textdomain(PACKAGE);
+	bindtextdomain(GETTEXT_PACKAGE, LOCALEDIR);
+	textdomain(GETTEXT_PACKAGE);
 	if (opt.chkimg)
 		log_mesg(0, 0, 1, debug, _("Partclone successfully checked the image (%s)\n"), opt.source);
 	else if (opt.clone)

@@ -90,19 +90,29 @@ static size_t json_escape(char *dst, size_t dst_size, const char *src)
 	return i;
 }
 
+void json_status_reset(void)
+{
+	json_enabled = 0;
+	json_fs_info = NULL;
+	json_opt = NULL;
+	json_last_write = 0;
+	json_path[0] = '\0';
+	json_tmp_path[0] = '\0';
+}
+
 int json_status_init(const char *path, const file_system_info *fs_info, const cmd_opt *opt)
 {
+	json_status_reset();
 	if (path == NULL)
 		return -1;
-
-	json_fs_info = fs_info;
-	json_opt = opt;
 
 	if (snprintf(json_path, sizeof(json_path), "%s", path) >= (int)sizeof(json_path))
 		return -1;
 	if (snprintf(json_tmp_path, sizeof(json_tmp_path), "%s.tmp", path) >= (int)sizeof(json_tmp_path))
 		return -1;
 
+	json_fs_info = fs_info;
+	json_opt = opt;
 	json_last_write = 0;
 	json_enabled = 1;
 	return 0;

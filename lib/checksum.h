@@ -14,7 +14,7 @@ typedef enum
 	CSM_CRC32_0001 = 0xFF, // use crc32_0001() and watch for x64 bug
 } checksum_mode_enum;
 
-extern void init_crc32(uint32_t* seed);
+extern void init_crc32(void *seed);
 extern uint32_t pc_crc32(uint32_t seed, void* buf, long size);
 
 extern unsigned get_checksum_size(int checksum_mode, int debug);
