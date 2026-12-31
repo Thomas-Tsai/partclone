@@ -79,7 +79,8 @@ grep -q "cannot be bypassed with --force" $logfile || print_fail "'cannot be byp
 print_pass "partclone.dd refused zero-size source even with --force"
 
 echo -e "\n4) craft a zero-block image with the PoC generator\n"
-gcc -o ${poc_generator} ./security_poc.c -I.. -I../src -Wall || print_fail "failed to compile the PoC generator"
+script_dir=$(cd "$(dirname "$0")" && pwd)
+gcc -o ${poc_generator} "$script_dir/security_poc.c" -I"$script_dir/.." -I"$script_dir/../lib" -I.. -I../src -Wall || print_fail "failed to compile the PoC generator"
 ./${poc_generator} zero_totalblock v2 > /dev/null || print_fail "failed to generate the zero-block image"
 [ -s ${poc_img} ] || print_fail "zero-block image was not created"
 
